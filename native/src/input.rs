@@ -70,9 +70,73 @@ fn load_xinput_fn() -> Option<XInputGetStateFn> {
     None
 }
 
+#[repr(C)]
+struct JoyCapsA {
+    w_mid: u16,
+    w_pid: u16,
+    sz_pname: [u8; 32],
+    _rest: [u8; 368],
+}
+
+impl Default for JoyCapsA {
+    fn default() -> Self {
+        Self {
+            w_mid: 0,
+            w_pid: 0,
+            sz_pname: [0; 32],
+            _rest: [0; 368],
+        }
+    }
+}
+
 #[link(name = "winmm")]
 extern "system" {
     fn joyGetPosEx(uJoyID: u32, pji: *mut JoyInfoEx) -> u32;
+    fn joyGetDevCapsA(uJoyID: u32, pjc: *mut JoyCapsA, cbjc: u32) -> u32;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControllerBrand {
+    None,
+    Xbox,
+    PlayStation,
+}
+
+fn detect_winmm_brand(slot: u32) -> ControllerBrand {
+    let mut caps = JoyCapsA::default();
+    let res = unsafe { joyGetDevCapsA(slot, &mut caps, std::mem::size_of::<JoyCapsA>() as u32) };
+    if res != 0 {
+        return ControllerBrand::None;
+    }
+    // Sony Interactive Entertainment USB Vendor ID = 0x054C
+    if caps.w_mid == 0x054C {
+        return ControllerBrand::PlayStation;
+    }
+    let end = caps.sz_pname.iter().position(|&c| c == 0).unwrap_or(caps.sz_pname.len());
+    let name = String::from_utf8_lossy(&caps.sz_pname[..end]).to_lowercase();
+    if name.contains("dualshock")
+        || name.contains("dualsense")
+        || name.contains("playstation")
+        || name.contains("wireless controller")
+        || name.contains("sony")
+        || name.contains("ps4")
+        || name.contains("ps5")
+    {
+        ControllerBrand::PlayStation
+    } else if name.contains("xbox") || name.contains("xinput") || caps.w_mid == 0x045E {
+        ControllerBrand::Xbox
+    } else {
+        ControllerBrand::Xbox
+    }
+}
+
+fn any_sony_pad_connected() -> bool {
+    for slot in 0..8u32 {
+        if detect_winmm_brand(slot) == ControllerBrand::PlayStation {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -214,6 +278,62 @@ pub fn pad_to_label(s: &str) -> &str {
     }
 }
 
+pub fn pad_to_label_for<'a>(s: &'a str, brand: ControllerBrand) -> &'a str {
+    match brand {
+        ControllerBrand::PlayStation => match s {
+            "South" => "Cross",
+            "East" => "Circle",
+            "West" => "Square",
+            "North" => "Triangle",
+            "LeftTrigger" => "L1",
+            "RightTrigger" => "R1",
+            "LeftTrigger2" => "L2",
+            "RightTrigger2" => "R2",
+            "Start" => "Options",
+            "Select" => "Share",
+            "DPadLeft" => "D-Pad Left",
+            "DPadRight" => "D-Pad Right",
+            "DPadUp" => "D-Pad Up",
+            "DPadDown" => "D-Pad Down",
+            other => other,
+        },
+        _ => match s {
+            "South" => "A",
+            "East" => "B",
+            "West" => "X",
+            "North" => "Y",
+            "LeftTrigger" => "LB",
+            "RightTrigger" => "RB",
+            "LeftTrigger2" => "LT",
+            "RightTrigger2" => "RT",
+            "Start" => "Start",
+            "Select" => "Back",
+            "DPadLeft" => "D-Pad Left",
+            "DPadRight" => "D-Pad Right",
+            "DPadUp" => "D-Pad Up",
+            "DPadDown" => "D-Pad Down",
+            other => other,
+        },
+    }
+}
+
+pub fn pad_to_icon_key(s: &str) -> Option<&'static str> {
+    match s {
+        "South" => Some("south"),
+        "East" => Some("east"),
+        "West" => Some("west"),
+        "North" => Some("north"),
+        "LeftTrigger" => Some("lb"),
+        "RightTrigger" => Some("rb"),
+        "LeftTrigger2" => Some("lt"),
+        "RightTrigger2" => Some("rt"),
+        "Start" => Some("start"),
+        "DPadLeft" => Some("dpad_left"),
+        "DPadRight" => Some("dpad_right"),
+        _ => None,
+    }
+}
+
 pub fn str_to_btn(s: &str) -> PadBtn {
     match s {
         "South" => PadBtn::South,
@@ -245,6 +365,7 @@ pub struct MenuNav {
 pub struct InputManager {
     pub settings: SavedSettings,
     pub pad_name: Option<String>,
+    pub pad_brand: ControllerBrand,
     xinput_fn: Option<XInputGetStateFn>,
     pad_down: HashSet<PadBtn>,
     prev_pad_down: HashSet<PadBtn>,
@@ -279,6 +400,7 @@ impl InputManager {
         Self {
             settings,
             pad_name: None,
+            pad_brand: ControllerBrand::None,
             xinput_fn: load_xinput_fn(),
             pad_down: HashSet::new(),
             prev_pad_down: HashSet::new(),
@@ -342,6 +464,7 @@ impl InputManager {
         let mut sx = 0.0f32;
         let mut sy = 0.0f32;
         let mut found_name: Option<String> = None;
+        let mut found_brand = ControllerBrand::None;
 
         // 1. Try XInput slots 0..4 first (first active = P1, second active = P2!)
         self.p2_pad_pressed.clear();
@@ -373,7 +496,15 @@ impl InputManager {
                         if g.right_trigger > 80 { set.insert(PadBtn::RightTrigger2); }
                     };
                     if found_name.is_none() {
-                        found_name = Some(format!("XInput Controller #{}", slot + 1));
+                        found_brand = if any_sony_pad_connected() {
+                            ControllerBrand::PlayStation
+                        } else {
+                            ControllerBrand::Xbox
+                        };
+                        found_name = Some(match found_brand {
+                            ControllerBrand::PlayStation => format!("PlayStation Controller #{}", slot + 1),
+                            _ => format!("Xbox Controller #{}", slot + 1),
+                        });
                         sx = (g.thumb_lx as f32) / 32768.0;
                         sy = (g.thumb_ly as f32) / 32768.0;
                         fill_pad(&mut curr);
@@ -408,7 +539,14 @@ impl InputManager {
                 };
                 let res = unsafe { joyGetPosEx(slot, &mut ji) };
                 if res == 0 {
-                    found_name = Some(format!("USB / DirectInput Gamepad #{}", slot + 1));
+                    found_brand = detect_winmm_brand(slot);
+                    if found_brand == ControllerBrand::None {
+                        found_brand = ControllerBrand::Xbox;
+                    }
+                    found_name = Some(match found_brand {
+                        ControllerBrand::PlayStation => format!("PlayStation Controller #{}", slot + 1),
+                        _ => format!("Xbox / USB Controller #{}", slot + 1),
+                    });
                     sx = (ji.dw_xpos as f32 - 32767.5) / 32767.5;
                     sy = -(ji.dw_ypos as f32 - 32767.5) / 32767.5; // +1 = Up, -1 = Down
 
@@ -437,6 +575,7 @@ impl InputManager {
         }
 
         self.pad_name = found_name;
+        self.pad_brand = found_brand;
         self.stick_x = sx;
         self.stick_y = sy;
 

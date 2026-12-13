@@ -54,6 +54,7 @@ pub struct FighterSprites {
 
 pub struct SpriteBank {
     pub fighters: HashMap<FighterId, FighterSprites>,
+    pub prompts: HashMap<String, Texture2D>,
 }
 
 fn is_chroma_green(r: u8, g: u8, b: u8) -> bool {
@@ -282,7 +283,26 @@ impl SpriteBank {
             fighters.insert(id, FighterSprites { poses, portrait });
         }
 
-        Self { fighters }
+        let mut prompts = HashMap::new();
+        let prompt_keys = [
+            "south", "east", "west", "north", "lb", "rb", "lt", "rt", "start", "dpad_left",
+            "dpad_right",
+        ];
+        for brand in ["xbox", "ps"] {
+            for pk in prompt_keys {
+                let p = assets.join("prompts").join(brand).join(format!("{pk}.png"));
+                if let Some(tex) = load_portrait(&p) {
+                    prompts.insert(format!("{brand}/{pk}"), tex);
+                }
+            }
+        }
+
+        Self { fighters, prompts }
+    }
+
+    pub fn get_prompt(&self, is_ps: bool, key: &str) -> Option<&Texture2D> {
+        let prefix = if is_ps { "ps" } else { "xbox" };
+        self.prompts.get(&format!("{prefix}/{key}"))
     }
 
     pub fn has_pose(&self, id: FighterId, pose: Pose) -> bool {

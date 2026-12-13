@@ -23,7 +23,10 @@ use fighter::{
     hurtbox_extension, step_fighter, CombatEvent, Fighter, FighterInput, FighterState, FrameTickTag,
     MovePhase,
 };
-use input::{action_index, key_to_str, pad_to_label, ActionId, InputManager, ALL_ACTIONS};
+use input::{
+    action_index, key_to_str, pad_to_icon_key, pad_to_label_for, ActionId, ControllerBrand,
+    InputManager, ALL_ACTIONS,
+};
 use macroquad::prelude::*;
 use macroquad::rand::gen_range;
 use netcode::RollbackSession;
@@ -432,11 +435,49 @@ impl GameApp {
     fn bind_lbl(&self, act: ActionId) -> String {
         let idx = action_index(act);
         let k = &self.input.settings.keys[idx];
-        if self.input.pad_name.is_some() {
-            let p = pad_to_label(&self.input.settings.pad[idx]);
-            format!("[{k}] (Pad: {p})")
-        } else {
-            format!("[{k}]")
+        match self.input.pad_brand {
+            ControllerBrand::PlayStation => {
+                let p = pad_to_label_for(&self.input.settings.pad[idx], ControllerBrand::PlayStation);
+                format!("[{k}] / PS {p}")
+            }
+            ControllerBrand::Xbox => {
+                let p = pad_to_label_for(&self.input.settings.pad[idx], ControllerBrand::Xbox);
+                format!("[{k}] / Xbox {p}")
+            }
+            ControllerBrand::None => format!("[{k}]"),
+        }
+    }
+
+    fn tutorial_primary_action(step: usize) -> Option<ActionId> {
+        match step {
+            0 | 1 => Some(ActionId::Jab),
+            2 | 8 => Some(ActionId::Gazelle),
+            4 | 7 => Some(ActionId::Weave),
+            5 => Some(ActionId::Liver),
+            6 => Some(ActionId::Guard),
+            9 => Some(ActionId::Dempsey),
+            _ => None,
+        }
+    }
+
+    fn draw_pad_icon(&self, pad_code: &str, x: f32, y: f32, size: f32) {
+        if self.input.pad_brand == ControllerBrand::None {
+            return;
+        }
+        let is_ps = self.input.pad_brand == ControllerBrand::PlayStation;
+        if let Some(key) = pad_to_icon_key(pad_code) {
+            if let Some(tex) = self.sprites.get_prompt(is_ps, key) {
+                draw_texture_ex(
+                    tex,
+                    x,
+                    y,
+                    WHITE,
+                    DrawTextureParams {
+                        dest_size: Some(vec2(size, size)),
+                        ..Default::default()
+                    },
+                );
+            }
         }
     }
 
@@ -449,10 +490,10 @@ impl GameApp {
         let weave = self.bind_lbl(ActionId::Weave);
         let guard = self.bind_lbl(ActionId::Guard);
         let sup = self.bind_lbl(ActionId::Dempsey);
-        let clinch = if self.input.pad_name.is_some() {
-            "[G] or Light+Med (Pad: LB)".to_string()
-        } else {
-            format!("[G] or {jab}+{med}")
+        let clinch = match self.input.pad_brand {
+            ControllerBrand::PlayStation => "[G] / PS L1 or Square+Triangle".to_string(),
+            ControllerBrand::Xbox => "[G] / Xbox LB or X+Y".to_string(),
+            ControllerBrand::None => format!("[G] or {jab}+{med}"),
         };
         match step {
             0 => format!("Move: {left}/{right}  |  Jab: {jab}"),
@@ -4642,6 +4683,14 @@ impl GameApp {
             15.0,
             Color::new(0.75, 0.90, 1.0, 1.0),
         );
+        if self.input.pad_brand != ControllerBrand::None {
+            if let Some(act) = Self::tutorial_primary_action(self.tutorial_step) {
+                let code = &self.input.settings.pad[action_index(act)];
+                self.draw_pad_icon(code, VIRTUAL_W - 78.0, box_y + 46.0, 38.0);
+            } else if self.tutorial_step == 3 {
+                self.draw_pad_icon("LeftTrigger", VIRTUAL_W - 78.0, box_y + 46.0, 38.0);
+            }
+        }
     }
 
     fn draw_training_hud(&self) {
@@ -4744,10 +4793,30 @@ impl GameApp {
             draw_rectangle_lines(460.0, ry + 2.0, 200.0, 27.0, 2.0, INK);
             self.txt(k_txt, 472.0, ry + 21.0, 18.0, if k_listen { WHITE } else { INK });
 
-            let p_txt = if p_listen { "PRESS BTN..." } else { pad_to_label(&self.input.settings.pad[idx]) };
+            let brand = if self.input.pad_brand == ControllerBrand::None {
+                ControllerBrand::Xbox
+            } else {
+                self.input.pad_brand
+            };
+            let p_code = &self.input.settings.pad[idx];
+            let p_txt = if p_listen { "PRESS BTN..." } else { pad_to_label_for(p_code, brand) };
             draw_rectangle(680.0, ry + 2.0, 240.0, 27.0, if p_listen { CRIMSON } else if p_sel { GOLD } else { WHITE });
             draw_rectangle_lines(680.0, ry + 2.0, 240.0, 27.0, 2.0, INK);
-            self.txt(p_txt, 692.0, ry + 21.0, 18.0, if p_listen { WHITE } else { INK });
+            if !p_listen {
+                let is_ps = brand == ControllerBrand::PlayStation;
+                if let Some(ik) = pad_to_icon_key(p_code) {
+                    if let Some(tex) = self.sprites.get_prompt(is_ps, ik) {
+                        draw_texture_ex(
+                            tex,
+                            686.0,
+                            ry + 3.0,
+                            WHITE,
+                            DrawTextureParams { dest_size: Some(vec2(24.0, 24.0)), ..Default::default() },
+                        );
+                    }
+                }
+            }
+            self.txt(p_txt, if p_listen { 692.0 } else { 718.0 }, ry + 21.0, 18.0, if p_listen { WHITE } else { INK });
         }
 
         // Row 11: Reset Defaults | Done
