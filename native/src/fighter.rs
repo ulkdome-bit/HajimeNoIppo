@@ -1274,7 +1274,12 @@ fn try_apply_hit(
     }
 
     let scale_idx = ((defender.combo_taken as usize).saturating_sub(1)).min(COMBO_SCALING.len() - 1);
-    let mut dmg = mv.damage * low_stamina_pen * COMBO_SCALING[scale_idx];
+    let combo_scale = if move_id.is_super() {
+        COMBO_SCALING[scale_idx].max(0.50)
+    } else {
+        COMBO_SCALING[scale_idx]
+    };
+    let mut dmg = mv.damage * low_stamina_pen * combo_scale;
     // Ippo Engine Rev: +15% damage on heavy/super punches!
     if attacker.config.id == FighterId::Ippo && attacker.engine_rev_timer > 0.0 && mv.hit_type != HitType::Light {
         dmg *= 1.15;
