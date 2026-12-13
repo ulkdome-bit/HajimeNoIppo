@@ -197,6 +197,9 @@ struct GameApp {
     trial_step_idx: usize,
     trial_cleared: [[bool; 2]; 6],
     trial_clear_timer: f32,
+    trial_demo_active: bool,
+    trial_demo_idx: usize,
+    trial_demo_done_timer: f32,
     local_2p_mode: bool,
     dummy_mode: DummyMode,
     training_auto_spirit: bool,
@@ -324,6 +327,9 @@ impl GameApp {
             trial_step_idx: 0,
             trial_cleared: [[false; 2]; 6],
             trial_clear_timer: 0.0,
+            trial_demo_active: false,
+            trial_demo_idx: 0,
+            trial_demo_done_timer: 0.0,
             local_2p_mode: false,
             dummy_mode: DummyMode::GuardAfterHit,
             training_auto_spirit: true,
@@ -719,6 +725,9 @@ impl GameApp {
         self.trial_variant_idx = variant;
         self.trial_step_idx = 0;
         self.trial_clear_timer = 0.0;
+        self.trial_demo_active = false;
+        self.trial_demo_idx = 0;
+        self.trial_demo_done_timer = 0.0;
         self.dummy_recording = false;
         self.dummy_playing = false;
         self.dummy_was_hit = false;
@@ -732,8 +741,8 @@ impl GameApp {
         self.start_bout();
 
         let (px, ox) = match fid {
-            FighterId::Sendo => (835.0, 950.0),
-            FighterId::Takamura => (845.0, 920.0),
+            FighterId::Sendo => (860.0, 975.0),
+            FighterId::Takamura => (865.0, 940.0),
             FighterId::Mashiba => (740.0, 880.0),
             _ => (770.0, 875.0),
         };
@@ -750,16 +759,88 @@ impl GameApp {
         self.trigger_banner(title, GOLD, 1.1);
     }
 
+    fn start_trial_demo(&mut self) {
+        self.setup_trial_char(self.trial_char_idx, self.trial_variant_idx);
+        self.trial_demo_active = true;
+        self.trial_demo_idx = 0;
+        self.trial_demo_done_timer = 0.0;
+        self.trigger_banner("EXAMPLE DEMO", Color::new(0.25, 0.85, 1.0, 1.0), 0.9);
+    }
+
+    fn sample_trial_demo_input(&self) -> FighterInput {
+        let mut inp = FighterInput::default();
+        if self.trial_demo_done_timer > 0.0 {
+            return inp;
+        }
+        let fid = ALL_FIGHTER_IDS[self.trial_char_idx];
+        let (_, _, steps) = Self::trial_spec(fid, self.trial_variant_idx);
+        if self.trial_demo_idx >= steps.len() {
+            return inp;
+        }
+        let step = steps[self.trial_demo_idx];
+        let dist = (self.opponent.x - self.player.x).abs();
+        let dir_to_opp: i8 = if self.opponent.x >= self.player.x { 1 } else { -1 };
+
+        match step {
+            TrialStep::SpiritStep => {
+                if self.player.can_cancel_weave() && self.player.connect_result == crate::fighter::ConnectResult::Hit {
+                    inp.weave = true;
+                    inp.move_x = dir_to_opp;
+                }
+            }
+            TrialStep::Move(m) => {
+                let mv = get_move(m);
+                if self.trial_demo_idx == 0 {
+                    if self.player.can_act() {
+                        if dist > mv.range - 8.0 {
+                            inp.move_x = dir_to_opp;
+                        } else if m.is_super() {
+                            inp.dempsey = true;
+                        } else {
+                            inp.attack = Some(m);
+                        }
+                    }
+                } else if self.player.state == FighterState::Weave {
+                    if self.player.can_cancel_from_weave() {
+                        if m.is_super() {
+                            inp.dempsey = true;
+                        } else {
+                            inp.attack = Some(m);
+                        }
+                    }
+                } else if self.player.state == FighterState::Attack
+                    && self.player.connect_result == crate::fighter::ConnectResult::Hit
+                {
+                    if self.player.can_cancel_into(m) {
+                        if m.is_super() {
+                            inp.dempsey = true;
+                        } else {
+                            inp.attack = Some(m);
+                        }
+                    }
+                } else if self.player.can_act() {
+                    if m.is_super() {
+                        inp.dempsey = true;
+                    } else {
+                        inp.attack = Some(m);
+                    }
+                }
+            }
+        }
+        inp
+    }
+
     fn check_trial_event(&mut self, ev: &CombatEvent) {
-        if !self.trial_mode || self.trial_clear_timer > 0.0 {
+        if !self.trial_mode || self.trial_clear_timer > 0.0 || self.trial_demo_done_timer > 0.0 {
             return;
         }
         let fid = ALL_FIGHTER_IDS[self.trial_char_idx];
         let (_, _, steps) = Self::trial_spec(fid, self.trial_variant_idx);
-        if self.trial_step_idx >= steps.len() {
+        let cur_idx = if self.trial_demo_active { self.trial_demo_idx } else { self.trial_step_idx };
+        if cur_idx >= steps.len() {
             return;
         }
-        let expected = steps[self.trial_step_idx];
+        let expected = steps[cur_idx];
         let matched = match (expected, ev) {
             (TrialStep::Move(want), CombatEvent::Hit { is_player_atk: true, mv, .. }) => *mv == want,
             (TrialStep::SpiritStep, CombatEvent::SpiritStep { fighter, .. }) => {
@@ -768,14 +849,25 @@ impl GameApp {
             _ => false,
         };
         if matched {
-            self.trial_step_idx += 1;
-            if self.trial_step_idx >= steps.len() {
-                self.trial_cleared[self.trial_char_idx][self.trial_variant_idx] = true;
-                self.trial_clear_timer = 1.45;
-                self.audio.play_bell(2);
-                self.trigger_banner("COMBO TRIAL CLEAR!!", GREEN, 1.35);
+            if self.trial_demo_active {
+                self.trial_demo_idx += 1;
+                self.trial_step_idx = self.trial_demo_idx;
+                if self.trial_demo_idx >= steps.len() {
+                    self.trial_demo_done_timer = 1.65;
+                    self.audio.play_trait_proc(true);
+                } else {
+                    self.audio.play_cancel();
+                }
             } else {
-                self.audio.play_cancel();
+                self.trial_step_idx += 1;
+                if self.trial_step_idx >= steps.len() {
+                    self.trial_cleared[self.trial_char_idx][self.trial_variant_idx] = true;
+                    self.trial_clear_timer = 1.45;
+                    self.audio.play_bell(2);
+                    self.trigger_banner("COMBO TRIAL CLEAR!!", GREEN, 1.35);
+                } else {
+                    self.audio.play_cancel();
+                }
             }
         }
     }
@@ -1690,10 +1782,14 @@ impl GameApp {
             self.replay_recorder.record_frame(Some(p_i), Some(o_i), false);
             (p_i, o_i)
         } else if self.training_mode {
-            let sampled = self.input.sample_combat_input(
-                if self.dummy_recording { self.opponent.config.id } else { self.player.config.id },
-                false,
-            );
+            let sampled = if self.trial_mode && self.trial_demo_active {
+                self.sample_trial_demo_input()
+            } else {
+                self.input.sample_combat_input(
+                    if self.dummy_recording { self.opponent.config.id } else { self.player.config.id },
+                    false,
+                )
+            };
             if self.dummy_recording {
                 // Player controls the dummy directly while recording (max 300 frames = 5s)
                 let bits = sampled.to_net_bits(self.opponent.config.id, false);
@@ -1781,7 +1877,15 @@ impl GameApp {
                 }
             }
             if self.trial_mode {
-                if self.trial_clear_timer > 0.0 {
+                if self.trial_demo_active {
+                    if self.trial_demo_done_timer > 0.0 {
+                        self.trial_demo_done_timer = (self.trial_demo_done_timer - dt).max(0.0);
+                        if self.trial_demo_done_timer == 0.0 {
+                            self.setup_trial_char(self.trial_char_idx, self.trial_variant_idx);
+                            self.trigger_banner("YOUR TURN!!", GOLD, 0.9);
+                        }
+                    }
+                } else if self.trial_clear_timer > 0.0 {
                     self.trial_clear_timer = (self.trial_clear_timer - dt).max(0.0);
                     if self.trial_clear_timer == 0.0 {
                         let next_linear = (self.trial_char_idx * 2 + self.trial_variant_idx + 1) % 12;
@@ -1971,6 +2075,17 @@ impl GameApp {
                     return;
                 }
             } else if self.trial_mode {
+                let (mx, my) = Self::virtual_mouse();
+                let demo_clicked = is_mouse_button_pressed(MouseButton::Left)
+                    && Self::pt_in(mx, my, VIRTUAL_W - 392.0, VIRTUAL_H - 110.0, 174.0, 26.0);
+                if is_key_pressed(KeyCode::E) || demo_clicked {
+                    if self.trial_demo_active {
+                        self.setup_trial_char(self.trial_char_idx, self.trial_variant_idx);
+                        self.trigger_banner("YOUR TURN!!", GOLD, 0.8);
+                    } else {
+                        self.start_trial_demo();
+                    }
+                }
                 if is_key_pressed(KeyCode::Tab) {
                     let next_linear = (self.trial_char_idx * 2 + self.trial_variant_idx + 1) % 12;
                     self.setup_trial_char(next_linear / 2, next_linear % 2);
@@ -1979,6 +2094,7 @@ impl GameApp {
                     self.setup_trial_char(self.trial_char_idx, self.trial_variant_idx);
                 }
                 if is_key_pressed(KeyCode::Backspace) {
+                    self.trial_demo_active = false;
                     self.menu_idx = self.trial_char_idx * 2 + self.trial_variant_idx;
                     self.screen = Screen::Trials;
                     return;
@@ -4303,11 +4419,33 @@ impl GameApp {
             .count();
 
         let box_y = VIRTUAL_H - 114.0;
+        let demo_cyan = Color::new(0.25, 0.85, 1.0, 1.0);
+        let border_col = if self.trial_demo_active {
+            demo_cyan
+        } else if cleared {
+            GREEN
+        } else {
+            GOLD
+        };
         draw_rectangle(24.0, box_y, VIRTUAL_W - 48.0, 104.0, Color::new(0.06, 0.06, 0.09, 0.93));
-        draw_rectangle_lines(24.0, box_y, VIRTUAL_W - 48.0, 104.0, 3.0, if cleared { GREEN } else { GOLD });
+        draw_rectangle_lines(24.0, box_y, VIRTUAL_W - 48.0, 104.0, 3.0, border_col);
 
-        let hdr = format!("{}  —  {}", self.player.config.short_name, title);
-        self.txt(&hdr, 40.0, box_y + 24.0, 20.0, if cleared { GREEN } else { GOLD });
+        let hdr = if self.trial_demo_active {
+            format!("DEMO PLAYING  —  {}  {}", self.player.config.short_name, title)
+        } else {
+            format!("{}  —  {}", self.player.config.short_name, title)
+        };
+        self.txt(&hdr, 40.0, box_y + 24.0, 19.0, border_col);
+
+        // Clickable [E] WATCH EXAMPLE / STOP DEMO button!
+        let btn_x = VIRTUAL_W - 392.0;
+        let btn_y = box_y + 4.0;
+        let btn_bg = if self.trial_demo_active { CRIMSON } else { Color::new(0.10, 0.34, 0.52, 1.0) };
+        draw_rectangle(btn_x, btn_y, 174.0, 26.0, btn_bg);
+        draw_rectangle_lines(btn_x, btn_y, 174.0, 26.0, 1.5, WHITE);
+        let btn_lbl = if self.trial_demo_active { "[E] STOP DEMO" } else { "[E] WATCH EXAMPLE" };
+        self.txt(btn_lbl, btn_x + 12.0, btn_y + 18.0, 14.5, WHITE);
+
         let status = if cleared {
             "TRIAL CLEAR!!".to_string()
         } else {
