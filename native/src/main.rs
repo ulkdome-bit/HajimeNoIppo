@@ -71,6 +71,41 @@ impl DummyMode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrialStep {
+    Move(MoveId),
+    SpiritStep,
+}
+
+impl TrialStep {
+    fn short_label(self) -> &'static str {
+        match self {
+            TrialStep::SpiritStep => "SPIRIT STEP",
+            TrialStep::Move(MoveId::Jab) => "JAB",
+            TrialStep::Move(MoveId::FlickerJab) => "FLICKER",
+            TrialStep::Move(MoveId::Liver) => "LIVER",
+            TrialStep::Move(MoveId::BodyCounter) => "BODY CTR",
+            TrialStep::Move(MoveId::WhipUpper) => "WHIP UP",
+            TrialStep::Move(MoveId::TigerBody) => "TIGER BDY",
+            TrialStep::Move(MoveId::WolfUpper) => "WOLF UP",
+            TrialStep::Move(MoveId::HawkBody) => "CHAMP BDY",
+            TrialStep::Move(MoveId::Gazelle) => "GAZELLE",
+            TrialStep::Move(MoveId::JoltCounter) => "JOLT CTR",
+            TrialStep::Move(MoveId::ChoppingRight) => "CHOP R",
+            TrialStep::Move(MoveId::Smash) => "SMASH",
+            TrialStep::Move(MoveId::WhiteFang) => "W. FANG",
+            TrialStep::Move(MoveId::ChampCross) => "CHAMP X",
+            TrialStep::Move(MoveId::Dempsey) => "DEMPSEY",
+            TrialStep::Move(MoveId::RedLightning) => "RED LGT",
+            TrialStep::Move(MoveId::ReaperBarrage) => "REAPER",
+            TrialStep::Move(MoveId::TigerSmash) => "T. SMASH",
+            TrialStep::Move(MoveId::HienFang) => "HIEN FANG",
+            TrialStep::Move(MoveId::BeetleUpper) => "CHAMP UP",
+            TrialStep::Move(m) => get_move(m).name,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Title,
@@ -152,6 +187,11 @@ struct GameApp {
     tutorial_progress: u32,
     tutorial_clear_timer: f32,
     tutorial_jab_timer: f32,
+    trial_mode: bool,
+    trial_char_idx: usize,
+    trial_step_idx: usize,
+    trial_cleared: [bool; 6],
+    trial_clear_timer: f32,
     local_2p_mode: bool,
     dummy_mode: DummyMode,
     training_auto_spirit: bool,
@@ -273,6 +313,11 @@ impl GameApp {
             tutorial_progress: 0,
             tutorial_clear_timer: 0.0,
             tutorial_jab_timer: 0.0,
+            trial_mode: false,
+            trial_char_idx: 0,
+            trial_step_idx: 0,
+            trial_cleared: [false; 6],
+            trial_clear_timer: 0.0,
             local_2p_mode: false,
             dummy_mode: DummyMode::GuardAfterHit,
             training_auto_spirit: true,
@@ -530,6 +575,167 @@ impl GameApp {
         };
         if hit {
             self.advance_tutorial();
+        }
+    }
+
+    fn trial_spec(fid: FighterId) -> (&'static str, &'static str, &'static [TrialStep]) {
+        const IPPO_STEPS: [TrialStep; 7] = [
+            TrialStep::Move(MoveId::Jab),
+            TrialStep::Move(MoveId::Liver),
+            TrialStep::SpiritStep,
+            TrialStep::Move(MoveId::Jab),
+            TrialStep::Move(MoveId::Liver),
+            TrialStep::Move(MoveId::Gazelle),
+            TrialStep::Move(MoveId::Dempsey),
+        ];
+        const MIYATA_STEPS: [TrialStep; 7] = [
+            TrialStep::Move(MoveId::Jab),
+            TrialStep::Move(MoveId::BodyCounter),
+            TrialStep::SpiritStep,
+            TrialStep::Move(MoveId::Jab),
+            TrialStep::Move(MoveId::BodyCounter),
+            TrialStep::Move(MoveId::JoltCounter),
+            TrialStep::Move(MoveId::RedLightning),
+        ];
+        const MASHIBA_STEPS: [TrialStep; 6] = [
+            TrialStep::Move(MoveId::FlickerJab),
+            TrialStep::Move(MoveId::FlickerJab),
+            TrialStep::Move(MoveId::FlickerJab),
+            TrialStep::Move(MoveId::WhipUpper),
+            TrialStep::Move(MoveId::ChoppingRight),
+            TrialStep::Move(MoveId::ReaperBarrage),
+        ];
+        const SENDO_STEPS: [TrialStep; 7] = [
+            TrialStep::Move(MoveId::Jab),
+            TrialStep::Move(MoveId::TigerBody),
+            TrialStep::SpiritStep,
+            TrialStep::Move(MoveId::Jab),
+            TrialStep::Move(MoveId::TigerBody),
+            TrialStep::Move(MoveId::Smash),
+            TrialStep::Move(MoveId::TigerSmash),
+        ];
+        const VOLG_STEPS: [TrialStep; 7] = [
+            TrialStep::Move(MoveId::Jab),
+            TrialStep::Move(MoveId::WolfUpper),
+            TrialStep::SpiritStep,
+            TrialStep::Move(MoveId::Jab),
+            TrialStep::Move(MoveId::WolfUpper),
+            TrialStep::Move(MoveId::WhiteFang),
+            TrialStep::Move(MoveId::HienFang),
+        ];
+        const TAKAMURA_STEPS: [TrialStep; 7] = [
+            TrialStep::Move(MoveId::Jab),
+            TrialStep::Move(MoveId::HawkBody),
+            TrialStep::SpiritStep,
+            TrialStep::Move(MoveId::Jab),
+            TrialStep::Move(MoveId::HawkBody),
+            TrialStep::Move(MoveId::ChampCross),
+            TrialStep::Move(MoveId::BeetleUpper),
+        ];
+        match fid {
+            FighterId::Ippo => (
+                "IPPO OPTIMAL — PEEK-A-BOO SPIRIT CASHOUT",
+                "[J] -> [K] -> [SPACE] -> [J] -> [K] -> [L] -> [I]",
+                &IPPO_STEPS,
+            ),
+            FighterId::Miyata => (
+                "MIYATA OPTIMAL — LIGHTNING SPIRIT CASHOUT",
+                "[J] -> [K] -> [SPACE] -> [J] -> [K] -> [L] -> [I]",
+                &MIYATA_STEPS,
+            ),
+            FighterId::Mashiba => (
+                "MASHIBA OPTIMAL — 3x REAPER FLICKER TO SUPER",
+                "[J] -> [J] -> [J] -> [K] -> [L] -> [I]",
+                &MASHIBA_STEPS,
+            ),
+            FighterId::Sendo => (
+                "SENDO OPTIMAL — NANIWA TIGER SPIRIT CASHOUT",
+                "[J] -> [K] -> [SPACE] -> [J] -> [K] -> [L] -> [I]",
+                &SENDO_STEPS,
+            ),
+            FighterId::Volg => (
+                "VOLG OPTIMAL — WHITE FANG SPIRIT CASHOUT",
+                "[J] -> [K] -> [SPACE] -> [J] -> [K] -> [L] -> [I]",
+                &VOLG_STEPS,
+            ),
+            FighterId::Takamura => (
+                "TAKAMURA OPTIMAL — WORLD CHAMP SPIRIT CASHOUT",
+                "[J] -> [K] -> [SPACE] -> [J] -> [K] -> [L] -> [I]",
+                &TAKAMURA_STEPS,
+            ),
+        }
+    }
+
+    fn start_combo_trials(&mut self) {
+        self.tournament_mode = false;
+        self.training_mode = true;
+        self.tutorial_mode = false;
+        self.trial_mode = true;
+        self.local_2p_mode = false;
+        self.net_session = None;
+        self.stage = StageId::KamogawaGym;
+        self.trial_cleared = [false; 6];
+        self.setup_trial_char(0);
+    }
+
+    fn setup_trial_char(&mut self, idx: usize) {
+        let idx = idx % ALL_FIGHTER_IDS.len();
+        self.trial_char_idx = idx;
+        self.trial_step_idx = 0;
+        self.trial_clear_timer = 0.0;
+        self.dummy_recording = false;
+        self.dummy_playing = false;
+        self.dummy_was_hit = false;
+        self.dummy_mode = DummyMode::Stand;
+        self.training_auto_spirit = true;
+
+        let fid = ALL_FIGHTER_IDS[idx];
+        let opp_id = if fid == FighterId::Miyata { FighterId::Ippo } else { FighterId::Miyata };
+        self.player_id = fid;
+        self.opponent_id = opp_id;
+        self.start_bout();
+
+        // Position near the right side of the ring so pushback never causes false whiffs!
+        self.player.reset_for_round(740.0, 1.0);
+        self.opponent.reset_for_round(845.0, -1.0);
+        self.player.hp = self.player.max_hp;
+        self.player.hp_trail = self.player.max_hp;
+        self.player.spirit = 100.0;
+        self.opponent.hp = self.opponent.max_hp;
+        self.opponent.hp_trail = self.opponent.max_hp;
+        self.input.clear_buffer();
+
+        let (title, _, _) = Self::trial_spec(fid);
+        self.trigger_banner(title, GOLD, 1.1);
+    }
+
+    fn check_trial_event(&mut self, ev: &CombatEvent) {
+        if !self.trial_mode || self.trial_clear_timer > 0.0 {
+            return;
+        }
+        let fid = ALL_FIGHTER_IDS[self.trial_char_idx];
+        let (_, _, steps) = Self::trial_spec(fid);
+        if self.trial_step_idx >= steps.len() {
+            return;
+        }
+        let expected = steps[self.trial_step_idx];
+        let matched = match (expected, ev) {
+            (TrialStep::Move(want), CombatEvent::Hit { is_player_atk: true, mv, .. }) => *mv == want,
+            (TrialStep::SpiritStep, CombatEvent::SpiritStep { fighter, .. }) => {
+                *fighter == self.player.config.short_name
+            }
+            _ => false,
+        };
+        if matched {
+            self.trial_step_idx += 1;
+            if self.trial_step_idx >= steps.len() {
+                self.trial_cleared[self.trial_char_idx] = true;
+                self.trial_clear_timer = 1.45;
+                self.audio.play_bell(2);
+                self.trigger_banner("COMBO TRIAL CLEAR!!", GREEN, 1.35);
+            } else {
+                self.audio.play_cancel();
+            }
         }
     }
 
@@ -844,6 +1050,7 @@ impl GameApp {
     fn process_combat_events(&mut self, events: Vec<CombatEvent>) {
         for ev in events {
             self.check_tutorial_event(&ev);
+            self.check_trial_event(&ev);
             match ev {
                 CombatEvent::Whoosh { fast } => self.audio.play_whoosh(fast),
                 CombatEvent::Weave => self.audio.play_whoosh(true),
@@ -1177,6 +1384,7 @@ impl GameApp {
         }
         self.training_mode = false;
         self.tutorial_mode = false;
+        self.trial_mode = false;
         self.local_2p_mode = false;
         self.tournament_mode = false;
         self.replay_player = None;
@@ -1522,13 +1730,25 @@ impl GameApp {
         }
         self.process_combat_events(events);
 
-        // Training & Tutorial Mode: infinite clock + auto-refill + tutorial step advancement!
+        // Training, Tutorial & Combo Trial Mode: infinite clock + auto-refill + progression!
         if self.training_mode {
             if self.tutorial_mode && self.tutorial_clear_timer > 0.0 {
                 self.tutorial_clear_timer = (self.tutorial_clear_timer - dt).max(0.0);
                 if self.tutorial_clear_timer == 0.0 {
                     let next = self.tutorial_step + 1;
                     self.setup_tutorial_lesson(next);
+                }
+            }
+            if self.trial_mode {
+                if self.trial_clear_timer > 0.0 {
+                    self.trial_clear_timer = (self.trial_clear_timer - dt).max(0.0);
+                    if self.trial_clear_timer == 0.0 {
+                        let next = (self.trial_char_idx + 1) % ALL_FIGHTER_IDS.len();
+                        self.setup_trial_char(next);
+                    }
+                } else if self.trial_step_idx > 0 && self.opponent.state != FighterState::Hitstun {
+                    // Combo dropped — reset progress so it must be landed as a true combo!
+                    self.trial_step_idx = 0;
                 }
             }
             let busy = matches!(
@@ -1709,6 +1929,19 @@ impl GameApp {
                     self.screen = Screen::MoveList;
                     return;
                 }
+            } else if self.trial_mode {
+                if is_key_pressed(KeyCode::Tab) {
+                    let next = (self.trial_char_idx + 1) % ALL_FIGHTER_IDS.len();
+                    self.setup_trial_char(next);
+                }
+                if is_key_pressed(KeyCode::R) {
+                    self.setup_trial_char(self.trial_char_idx);
+                }
+                if is_key_pressed(KeyCode::M) {
+                    self.prev_screen_before_movelist = Screen::Fighting;
+                    self.screen = Screen::MoveList;
+                    return;
+                }
             } else {
                 if is_key_pressed(KeyCode::Key1) {
                     self.cycle_dummy_mode();
@@ -1877,8 +2110,8 @@ impl GameApp {
                     }
                 }
 
-                // 0: Tournament, 1: 1P vs CPU, 2: Local 2P, 3: Online Rollback, 4: Tutorial, 5: Training, 6: Replays, 7: Difficulty, 8: Settings, 9: Exit
-                let count = 10usize;
+                // 0: Tournament, 1: 1P vs CPU, 2: Local 2P, 3: Online Rollback, 4: Tutorial, 5: Combo Trials, 6: Training, 7: Replays, 8: Difficulty, 9: Settings, 10: Exit
+                let count = 11usize;
                 let step = if nav.nav_y != 0 { nav.nav_y } else { nav.nav_x };
                 if step != 0 {
                     self.menu_idx = ((self.menu_idx as i32 + step as i32).rem_euclid(count as i32)) as usize;
@@ -1887,7 +2120,7 @@ impl GameApp {
                 let mut mouse_confirm = false;
                 if mouse_moved || left_click {
                     for i in 0..count {
-                        if Self::pt_in(mx, my, 280.0, 134.0 + i as f32 * 37.5, 540.0, 31.0) {
+                        if Self::pt_in(mx, my, 280.0, 128.0 + i as f32 * 34.5, 540.0, 29.0) {
                             if self.menu_idx != i {
                                 self.menu_idx = i;
                                 self.audio.play_step(false);
@@ -1904,6 +2137,7 @@ impl GameApp {
                     self.set_p1_wins = 0;
                     self.set_p2_wins = 0;
                     self.tutorial_mode = false;
+                    self.trial_mode = false;
                     match self.menu_idx {
                         0 => {
                             self.tournament_mode = true;
@@ -1942,6 +2176,9 @@ impl GameApp {
                             self.start_tutorial();
                         }
                         5 => {
+                            self.start_combo_trials();
+                        }
+                        6 => {
                             self.tournament_mode = false;
                             self.training_mode = true;
                             self.local_2p_mode = false;
@@ -1950,24 +2187,24 @@ impl GameApp {
                             self.screen = Screen::Select;
                             self.menu_idx = 0;
                         }
-                        6 => {
+                        7 => {
                             self.saved_replays = list_saved_replays();
                             self.screen = Screen::Replays;
                             self.menu_idx = 0;
                         }
-                        7 => {
+                        8 => {
                             self.difficulty = if self.difficulty == Difficulty::Normal {
                                 Difficulty::Hard
                             } else {
                                 Difficulty::Normal
                             };
                         }
-                        8 => {
+                        9 => {
                             self.prev_screen_before_settings = Screen::Title;
                             self.screen = Screen::Settings;
                             self.settings_row = 0;
                         }
-                        9 => std::process::exit(0),
+                        10 => std::process::exit(0),
                         _ => {}
                     }
                 }
@@ -2639,6 +2876,8 @@ impl GameApp {
         if self.training_mode && self.screen == Screen::Fighting {
             if self.tutorial_mode {
                 self.draw_tutorial_hud();
+            } else if self.trial_mode {
+                self.draw_trial_hud();
             } else {
                 self.draw_training_hud();
                 self.draw_input_history();
@@ -3523,6 +3762,7 @@ impl GameApp {
             ("LOCAL 2P VERSUS", false),
             ("ONLINE VERSUS (ROLLBACK NETCODE)", false),
             ("TUTORIAL (KAMOGAWA GYM)", false),
+            ("COMBO TRIALS (ALL 6 BOXERS)", false),
             ("TRAINING MODE", false),
             ("WATCH REPLAYS", false),
             (diff_lbl.as_str(), false),
@@ -3530,7 +3770,7 @@ impl GameApp {
             ("EXIT GAME", false),
         ];
         for (i, (lbl, prim)) in items.iter().enumerate() {
-            self.draw_menu_button(280.0, 134.0 + i as f32 * 37.5, 540.0, 31.0, lbl, self.menu_idx == i, *prim);
+            self.draw_menu_button(280.0, 128.0 + i as f32 * 34.5, 540.0, 29.0, lbl, self.menu_idx == i, *prim);
         }
 
         let pad_msg = match (&self.input.pad_name, &self.input.p2_pad_name) {
@@ -3850,6 +4090,68 @@ impl GameApp {
         self.txt(opp.quote, 190.0, 398.0, 19.0, Color::new(0.2, 0.2, 0.25, 1.0));
 
         self.draw_menu_button(370.0, 440.0, 360.0, 54.0, "STEP INTO THE RING [A / ENTER]", true, true);
+    }
+
+    fn draw_trial_hud(&self) {
+        let fid = ALL_FIGHTER_IDS[self.trial_char_idx];
+        let (title, hint, steps) = Self::trial_spec(fid);
+        let cleared = self.trial_clear_timer > 0.0;
+        let cleared_count = self.trial_cleared.iter().filter(|&&c| c).count();
+
+        let box_y = VIRTUAL_H - 114.0;
+        draw_rectangle(24.0, box_y, VIRTUAL_W - 48.0, 104.0, Color::new(0.06, 0.06, 0.09, 0.93));
+        draw_rectangle_lines(24.0, box_y, VIRTUAL_W - 48.0, 104.0, 3.0, if cleared { GREEN } else { GOLD });
+
+        let hdr = format!("TRIAL {}/6: {}", self.trial_char_idx + 1, title);
+        self.txt(&hdr, 40.0, box_y + 24.0, 20.0, if cleared { GREEN } else { GOLD });
+        let status = if cleared {
+            "TRIAL CLEAR!!".to_string()
+        } else {
+            format!("CLEARED: {}/6", cleared_count)
+        };
+        self.txt(&status, VIRTUAL_W - 196.0, box_y + 24.0, 19.0, if cleared { GREEN } else { WHITE });
+
+        // Live step-by-step combo checklist pills!
+        let n = steps.len().max(1);
+        let total_w = VIRTUAL_W - 80.0;
+        let gap = 14.0;
+        let pill_w = ((total_w - gap * (n - 1) as f32) / n as f32).min(138.0);
+        let pill_y = box_y + 36.0;
+        let pill_h = 34.0;
+        for (i, st) in steps.iter().enumerate() {
+            let px = 40.0 + i as f32 * (pill_w + gap);
+            let done = i < self.trial_step_idx || cleared;
+            let active = !cleared && i == self.trial_step_idx;
+            let bg = if done {
+                Color::new(0.10, 0.45, 0.22, 0.95)
+            } else if active {
+                Color::new(0.28, 0.20, 0.06, 0.95)
+            } else {
+                Color::new(0.13, 0.14, 0.18, 0.95)
+            };
+            let border = if done {
+                GREEN
+            } else if active {
+                GOLD
+            } else {
+                Color::new(0.35, 0.36, 0.42, 1.0)
+            };
+            draw_rectangle(px, pill_y, pill_w, pill_h, bg);
+            draw_rectangle_lines(px, pill_y, pill_w, pill_h, if active { 2.5 } else { 1.5 }, border);
+            let lbl = st.short_label();
+            self.txt(lbl, px + 8.0, pill_y + 22.0, 14.5, if done || active { WHITE } else { PAPER });
+            if i + 1 < n {
+                self.txt(">", px + pill_w + 3.0, pill_y + 23.0, 15.0, GOLD);
+            }
+        }
+
+        self.txt(
+            &format!("INPUTS: {}   |   [R] Reset   [TAB] Next Boxer   [ESC] Pause", hint),
+            40.0,
+            box_y + 92.0,
+            15.0,
+            Color::new(0.75, 0.90, 1.0, 1.0),
+        );
     }
 
     fn draw_tutorial_hud(&self) {
