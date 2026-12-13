@@ -267,6 +267,7 @@ struct GameApp {
     impact_stars: Vec<ImpactStar>,
     popups: Vec<Popup>,
     jp_font: Option<Font>,
+    jp_font_big: Option<Font>,
     cut_in: Option<CutIn>,
     banner_text: String,
     banner_color: Color,
@@ -314,7 +315,7 @@ impl GameApp {
         let player = Fighter::new(PLAYER_CONFIG, 380.0, 1.0, true);
         let opponent = Fighter::new(opp_cfg, 720.0, -1.0, false);
         let ai = RivalAI::new(opp_cfg.id, opp_cfg.ai_profile.unwrap(), Difficulty::Normal);
-        let jp_font = Self::load_jp_font();
+        let (jp_font, jp_font_big) = Self::load_jp_fonts();
 
         Self {
             screen: Screen::Title,
@@ -390,6 +391,7 @@ impl GameApp {
             impact_stars: Vec::new(),
             popups: Vec::new(),
             jp_font,
+            jp_font_big,
             cut_in: None,
             banner_text: String::new(),
             banner_color: CRIMSON,
@@ -1324,7 +1326,7 @@ impl GameApp {
         }
     }
 
-    fn load_jp_font() -> Option<Font> {
+    fn load_jp_fonts() -> (Option<Font>, Option<Font>) {
         let mut candidates: Vec<std::path::PathBuf> = Vec::new();
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
@@ -1338,12 +1340,15 @@ impl GameApp {
         candidates.push(std::path::PathBuf::from("C:/Windows/Fonts/NotoSerifJP-VF.ttf"));
         for path in candidates {
             if let Ok(bytes) = std::fs::read(&path) {
-                if let Ok(font) = load_ttf_font_from_bytes(&bytes) {
-                    return Some(font);
+                if let (Ok(small), Ok(big)) = (
+                    load_ttf_font_from_bytes(&bytes),
+                    load_ttf_font_from_bytes(&bytes),
+                ) {
+                    return (Some(small), Some(big));
                 }
             }
         }
-        None
+        (None, None)
     }
 
     fn spawn_star(&mut self, x: f32, y: f32, radius: f32, color: Color) {
@@ -3215,12 +3220,18 @@ impl GameApp {
         }
     }
 
-    /// Atlas-safe text renderer using our bundled NotoSansJP TTF at only 2 fixed raster sizes
-    /// (24px & 56px) scaled via `font_scale` — permanently fixes Macroquad 0.4's default
-    /// bitmap font atlas overflow (black-box text corruption).
+    /// Atlas-safe text renderer using TWO independent NotoSansJP Font atlases:
+    /// - `jp_font` strictly at 22px (UI text)
+    /// - `jp_font_big` strictly at 34px (large headers & manga SFX popups)
+    /// Each atlas stays well under 50% of Macroquad 0.4's 512x512 limit, preventing
+    /// Macroquad's broken atlas-resize black-box text corruption permanently.
     fn txt(&self, text: &str, x: f32, y: f32, size: f32, color: Color) {
-        if let Some(font) = &self.jp_font {
-            let base: u16 = if size >= 34.0 { 56 } else { 24 };
+        let (font_opt, base): (Option<&Font>, u16) = if size >= 34.0 {
+            (self.jp_font_big.as_ref().or(self.jp_font.as_ref()), 34)
+        } else {
+            (self.jp_font.as_ref(), 22)
+        };
+        if let Some(font) = font_opt {
             let scale = (size * 0.88) / base as f32;
             draw_text_ex(
                 text,
@@ -3235,7 +3246,7 @@ impl GameApp {
                 },
             );
         } else {
-            let base: u16 = if size >= 34.0 { 48 } else { 20 };
+            let base: u16 = 20;
             draw_text_ex(
                 text,
                 x,
@@ -3966,8 +3977,8 @@ impl GameApp {
             let white_a = Color::new(1.0, 1.0, 1.0, a);
             let ink_a = Color::new(0.06, 0.06, 0.08, a);
 
-            if let Some(font) = &self.jp_font {
-                let jp_base: u16 = 48;
+            if let Some(font) = self.jp_font_big.as_ref().or(self.jp_font.as_ref()) {
+                let jp_base: u16 = 34;
                 let jp_scale = (30.0 * pop.scale) / jp_base as f32;
                 let dims = measure_text(&pop.jp_text, Some(font), jp_base, jp_scale);
                 let tx = pop.x - dims.width * 0.5;
@@ -3999,8 +4010,9 @@ impl GameApp {
                 // Crisp English sub-label directly below Katakana
                 if !pop.sub_text.is_empty() {
                     let sub_sz = (15.0 * pop.scale.min(1.25)).round();
-                    let sub_scale = (sub_sz * 0.88) / 24.0;
-                    let sub_w = measure_text(&pop.sub_text, Some(font), 24, sub_scale).width;
+                    let sub_scale = (sub_sz * 0.88) / 22.0;
+                    let sub_font = self.jp_font.as_ref().unwrap_or(font);
+                    let sub_w = measure_text(&pop.sub_text, Some(sub_font), 22, sub_scale).width;
                     let sx = pop.x - sub_w * 0.5;
                     let sy = ty + 18.0 * pop.scale.min(1.2);
                     self.txt(&pop.sub_text, sx + 1.5, sy + 1.5, sub_sz, white_a);
