@@ -23,7 +23,7 @@ use fighter::{
     hurtbox_extension, step_fighter, CombatEvent, Fighter, FighterInput, FighterState, FrameTickTag,
     MovePhase,
 };
-use input::{action_index, key_to_str, pad_to_label, InputManager, ALL_ACTIONS};
+use input::{action_index, key_to_str, pad_to_label, ActionId, InputManager, ALL_ACTIONS};
 use macroquad::prelude::*;
 use macroquad::rand::gen_range;
 use netcode::RollbackSession;
@@ -426,6 +426,46 @@ impl GameApp {
         self.bout_index = 0;
         if let Some(&first_opp) = self.tournament_roster.first() {
             self.opponent_id = first_opp;
+        }
+    }
+
+    fn bind_lbl(&self, act: ActionId) -> String {
+        let idx = action_index(act);
+        let k = &self.input.settings.keys[idx];
+        if self.input.pad_name.is_some() {
+            let p = pad_to_label(&self.input.settings.pad[idx]);
+            format!("[{k}] (Pad: {p})")
+        } else {
+            format!("[{k}]")
+        }
+    }
+
+    fn tutorial_controls_hint(&self, step: usize) -> String {
+        let left = &self.input.settings.keys[action_index(ActionId::Left)];
+        let right = &self.input.settings.keys[action_index(ActionId::Right)];
+        let jab = self.bind_lbl(ActionId::Jab);
+        let med = self.bind_lbl(ActionId::Liver);
+        let hvy = self.bind_lbl(ActionId::Gazelle);
+        let weave = self.bind_lbl(ActionId::Weave);
+        let guard = self.bind_lbl(ActionId::Guard);
+        let sup = self.bind_lbl(ActionId::Dempsey);
+        let clinch = if self.input.pad_name.is_some() {
+            "[G] or Light+Med (Pad: LB)".to_string()
+        } else {
+            format!("[G] or {jab}+{med}")
+        };
+        match step {
+            0 => format!("Move: {left}/{right}  |  Jab: {jab}"),
+            1 => format!("Body Jab: [S]+{jab}  or  Liver Blow: {med}"),
+            2 => format!("Gazelle Punch: {hvy}"),
+            3 => format!("Step close & press Clinch: {clinch}"),
+            4 => format!("Weave: {weave} right as he punches"),
+            5 => format!("Cancel on hit: {jab} -> {med} -> {hvy}"),
+            6 => format!("Press {med} or {hvy}, then immediately Guard {guard}"),
+            7 => format!("Hit {med} or {hvy}, then immediately Weave {weave}"),
+            8 => format!("Hit cornered Miyata with Gazelle: {hvy}"),
+            9 => format!("Press Super: {sup} and land the barrage!"),
+            _ => String::new(),
         }
     }
 
@@ -3967,7 +4007,11 @@ impl GameApp {
         let w = 760.0;
         let h = 56.0;
         let x = (VIRTUAL_W - w) * 0.5;
-        let y = VIRTUAL_H - h - 8.0;
+        let y = if self.tutorial_mode || self.trial_mode {
+            VIRTUAL_H - h - 122.0
+        } else {
+            VIRTUAL_H - h - 8.0
+        };
         draw_rectangle(x, y, w, h, Color::new(0.06, 0.06, 0.08, 0.92));
         draw_rectangle_lines(x, y, w, h, 2.0, PAPER);
 
@@ -4576,7 +4620,8 @@ impl GameApp {
             return;
         }
 
-        let (title, desc, controls, goal) = Self::tutorial_spec(self.tutorial_step);
+        let (title, desc, _controls, goal) = Self::tutorial_spec(self.tutorial_step);
+        let controls = self.tutorial_controls_hint(self.tutorial_step);
         let cleared = self.tutorial_clear_timer > 0.0;
         let box_y = VIRTUAL_H - 104.0;
         draw_rectangle(24.0, box_y, VIRTUAL_W - 48.0, 94.0, Color::new(0.06, 0.06, 0.09, 0.92));
