@@ -1,0 +1,40 @@
+name: Build & Publish Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build native Windows executable
+        working-directory: native
+        run: cargo build --release
+
+      - name: Package HajimeNoIppo_Release.zip
+        shell: pwsh
+        run: |
+          $stage = "release_stage\HajimeNoIppo"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "native\target\release\HajimeNoIppo.exe" "$stage\HajimeNoIppo.exe"
+          Copy-Item "assets" "$stage\assets" -Recurse
+          Copy-Item "README.md" "$stage\README.md"
+          Compress-Archive -Path $stage -DestinationPath "HajimeNoIppo_Release.zip" -CompressionLevel Optimal
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: HajimeNoIppo_Release.zip
+          generate_release_notes: true
