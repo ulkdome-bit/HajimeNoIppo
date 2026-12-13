@@ -41,7 +41,7 @@ impl SimState {
             p1: Fighter::new(p1_cfg, 340.0, 1.0, true),
             p2: Fighter::new(p2_cfg, 760.0, -1.0, false),
             round: 1,
-            round_frames: 90 * 60,
+            round_frames: 45 * 60,
             hitstop_frames: 0,
             resume_frames: 0,
             down: SimDownState {
@@ -230,7 +230,7 @@ impl SimState {
         if self.round_frames <= 0 && self.bout_over.is_none() {
             if self.round < 3 {
                 self.round += 1;
-                self.round_frames = 90 * 60;
+                self.round_frames = 45 * 60;
                 self.p1.reset_for_round(340.0, 1.0);
                 self.p2.reset_for_round(760.0, -1.0);
                 out.push(SimEvent::Bell(2));

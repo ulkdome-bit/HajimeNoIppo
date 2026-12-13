@@ -564,7 +564,7 @@ pub const PLAYER_CONFIG: FighterConfig = FighterConfig {
     trait_name: "ENGINE REV",
     trait_desc: "Weave slip revs engine (+15% heavy dmg, fast step-in)",
     quote: "\"I want to know what it truly means to be strong!\"",
-    max_hp: 130.0,
+    max_hp: 165.0,
     max_stamina: 100.0,
     speed: 292.0,
     height_scale: 0.96,
@@ -593,7 +593,7 @@ pub const VOLG_CONFIG: FighterConfig = FighterConfig {
     trait_name: "WHITE FANG TRAP",
     trait_desc: "Wolf Upper cancels on block; Precision Guard +Stam/Spirit",
     quote: "\"A lone wolf never shows mercy in the ring.\"",
-    max_hp: 135.0,
+    max_hp: 170.0,
     max_stamina: 105.0,
     speed: 300.0,
     height_scale: 1.01,
@@ -622,7 +622,7 @@ pub const TAKAMURA_CONFIG: FighterConfig = FighterConfig {
     trait_name: "CHAMPION MIGHT",
     trait_desc: "2-hit armor on Champ Cross, huge clinch shove, slow regen",
     quote: "\"What can Takamura Mamoru do? ANYTHING!!\"",
-    max_hp: 175.0,
+    max_hp: 220.0,
     max_stamina: 125.0,
     speed: 250.0,
     height_scale: 1.09,
@@ -654,15 +654,15 @@ pub fn fighter_config_by_id(id: FighterId, is_player: bool) -> FighterConfig {
     if is_player {
         match id {
             FighterId::Sendo => {
-                cfg.max_hp = 145.0;
+                cfg.max_hp = 180.0;
                 cfg.max_stamina = 110.0;
             }
             FighterId::Mashiba => {
-                cfg.max_hp = 135.0;
+                cfg.max_hp = 170.0;
                 cfg.max_stamina = 105.0;
             }
             FighterId::Takamura => {
-                cfg.max_hp = 150.0;
+                cfg.max_hp = 190.0;
                 cfg.max_stamina = 115.0;
             }
             _ => {}
@@ -690,7 +690,7 @@ pub const OPPONENTS: [FighterConfig; 3] = [
         trait_name: "LIGHTNING JOLT",
         trait_desc: "Counters deal 1.65x & refund Stam/Spirit; huge backstep",
         quote: "\"If you charge straight in, Makunouchi, my counter will end this in a flash.\"",
-        max_hp: 120.0,
+        max_hp: 150.0,
         max_stamina: 100.0,
         speed: 315.0,
         height_scale: 1.03,
@@ -718,7 +718,7 @@ pub const OPPONENTS: [FighterConfig; 3] = [
         trait_name: "REAPER FLICKER x3",
         trait_desc: "Chain up to 3 Flickers in a row with extra guard pushback",
         quote: "\"Get past my Flicker if you can, shrimp. I will crush every dream you have.\"",
-        max_hp: 140.0,
+        max_hp: 175.0,
         max_stamina: 105.0,
         speed: 255.0,
         height_scale: 1.06,
@@ -746,7 +746,7 @@ pub const OPPONENTS: [FighterConfig; 3] = [
         trait_name: "TIGER BLOODLUST",
         trait_desc: "1.5x guard crush & chip; <40% HP boosts dmg & Smash speed",
         quote: "\"Come on, Makunouchi! Show me the fists that took down the East!\"",
-        max_hp: 185.0,
+        max_hp: 225.0,
         max_stamina: 130.0,
         speed: 295.0,
         height_scale: 1.03,

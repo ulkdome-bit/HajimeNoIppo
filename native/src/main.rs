@@ -364,7 +364,7 @@ impl GameApp {
             opponent,
             ai,
             round: 1,
-            round_timer: 90.0,
+            round_timer: 45.0,
             sim_time: 0.0,
             accumulator: 0.0,
             hitstop: 0.0,
@@ -954,7 +954,7 @@ impl GameApp {
         }
 
         self.round = 1;
-        self.round_timer = 90.0;
+        self.round_timer = 45.0;
         self.hitstop = 0.0;
         self.shake = 0.0;
         self.time_scale = 1.0;
@@ -1041,7 +1041,7 @@ impl GameApp {
         }
 
         self.round = 1;
-        self.round_timer = 90.0;
+        self.round_timer = 45.0;
         self.sim_time = 0.0;
         self.accumulator = 0.0;
         self.hitstop = 0.0;
@@ -1529,7 +1529,7 @@ impl GameApp {
             Difficulty::Normal,
         );
         self.round = 1;
-        self.round_timer = 90.0;
+        self.round_timer = 45.0;
         self.hitstop = 0.0;
         self.shake = 0.0;
         self.time_scale = 1.0;
@@ -1930,7 +1930,7 @@ impl GameApp {
         if self.round_timer <= 0.0 {
             if self.round < 3 {
                 self.round += 1;
-                self.round_timer = 90.0;
+                self.round_timer = 45.0;
                 self.input.clear_buffer();
                 self.player.reset_for_round(340.0, 1.0);
                 self.opponent.reset_for_round(760.0, -1.0);

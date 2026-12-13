@@ -4,7 +4,7 @@ use crate::data::{
 };
 use serde::Serialize;
 
-const COMBO_SCALING: [f32; 6] = [1.0, 0.88, 0.76, 0.65, 0.55, 0.48];
+const COMBO_SCALING: [f32; 6] = [1.0, 0.80, 0.64, 0.50, 0.40, 0.32];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FighterState {
