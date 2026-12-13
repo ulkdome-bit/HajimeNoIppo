@@ -115,6 +115,7 @@ pub struct FighterSprites {
 pub struct SpriteBank {
     pub fighters: HashMap<FighterId, FighterSprites>,
     pub prompts: HashMap<String, Texture2D>,
+    pub stages: HashMap<String, Texture2D>,
 }
 
 fn is_chroma_green(r: u8, g: u8, b: u8) -> bool {
@@ -426,7 +427,27 @@ impl SpriteBank {
             }
         }
 
-        Self { fighters, prompts }
+        let mut stages = HashMap::new();
+        for key in ["korakuen", "kamogawa", "osaka"] {
+            let jpg = assets.join("stages").join(format!("{key}.jpg"));
+            let png = assets.join("stages").join(format!("{key}.png"));
+            let tex = if jpg.exists() {
+                load_portrait(&jpg)
+            } else if png.exists() {
+                load_portrait(&png)
+            } else {
+                None
+            };
+            if let Some(t) = tex {
+                stages.insert(key.to_string(), t);
+            }
+        }
+
+        Self { fighters, prompts, stages }
+    }
+
+    pub fn get_stage(&self, key: &str) -> Option<&Texture2D> {
+        self.stages.get(key)
     }
 
     pub fn get_prompt(&self, is_ps: bool, key: &str) -> Option<&Texture2D> {

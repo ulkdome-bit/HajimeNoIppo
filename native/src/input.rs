@@ -55,19 +55,33 @@ extern "system" {
     fn GetProcAddress(hModule: *mut std::ffi::c_void, lpProcName: *const u8) -> *const std::ffi::c_void;
 }
 
-type XInputGetStateFn = unsafe extern "system" fn(u32, *mut XInputState) -> u32;
+#[repr(C)]
+struct XInputVibration {
+    w_left_motor_speed: u16,
+    w_right_motor_speed: u16,
+}
 
-fn load_xinput_fn() -> Option<XInputGetStateFn> {
+type XInputGetStateFn = unsafe extern "system" fn(u32, *mut XInputState) -> u32;
+type XInputSetStateFn = unsafe extern "system" fn(u32, *const XInputVibration) -> u32;
+
+fn load_xinput_fns() -> (Option<XInputGetStateFn>, Option<XInputSetStateFn>) {
     for dll in [b"xinput1_4.dll\0".as_ptr(), b"xinput1_3.dll\0".as_ptr(), b"xinput9_1_0.dll\0".as_ptr()] {
         let h = unsafe { LoadLibraryA(dll) };
         if !h.is_null() {
-            let p = unsafe { GetProcAddress(h, b"XInputGetState\0".as_ptr()) };
-            if !p.is_null() {
-                return Some(unsafe { std::mem::transmute::<*const std::ffi::c_void, XInputGetStateFn>(p) });
+            let p_get = unsafe { GetProcAddress(h, b"XInputGetState\0".as_ptr()) };
+            if !p_get.is_null() {
+                let p_set = unsafe { GetProcAddress(h, b"XInputSetState\0".as_ptr()) };
+                let get_fn = unsafe { std::mem::transmute::<*const std::ffi::c_void, XInputGetStateFn>(p_get) };
+                let set_fn = if !p_set.is_null() {
+                    Some(unsafe { std::mem::transmute::<*const std::ffi::c_void, XInputSetStateFn>(p_set) })
+                } else {
+                    None
+                };
+                return (Some(get_fn), set_fn);
             }
         }
     }
-    None
+    (None, None)
 }
 
 #[repr(C)]
@@ -258,6 +272,7 @@ pub fn str_to_key(s: &str) -> KeyCode {
     }
 }
 
+#[allow(dead_code)]
 pub fn pad_to_label(s: &str) -> &str {
     match s {
         "South" => "A / Cross",
@@ -430,6 +445,8 @@ pub struct InputManager {
     pub pad_name: Option<String>,
     pub pad_brand: ControllerBrand,
     xinput_fn: Option<XInputGetStateFn>,
+    xinput_set_fn: Option<XInputSetStateFn>,
+    rumble_timer: f32,
     pad_down: HashSet<PadBtn>,
     prev_pad_down: HashSet<PadBtn>,
     pad_pressed_this_frame: HashSet<PadBtn>,
@@ -460,11 +477,14 @@ impl InputManager {
         if settings.fullscreen {
             set_fullscreen(true);
         }
+        let (xinput_fn, xinput_set_fn) = load_xinput_fns();
         Self {
             settings,
             pad_name: None,
             pad_brand: ControllerBrand::None,
-            xinput_fn: load_xinput_fn(),
+            xinput_fn,
+            xinput_set_fn,
+            rumble_timer: 0.0,
             pad_down: HashSet::new(),
             prev_pad_down: HashSet::new(),
             pad_pressed_this_frame: HashSet::new(),
@@ -483,6 +503,32 @@ impl InputManager {
             buf_weave_timer: 0.0,
             buf_dempsey: false,
             buf_dempsey_timer: 0.0,
+        }
+    }
+
+    pub fn trigger_rumble(&mut self, low: f32, high: f32, dur: f32) {
+        let Some(set_fn) = self.xinput_set_fn else { return };
+        let vib = XInputVibration {
+            w_left_motor_speed: (low.clamp(0.0, 1.0) * 65535.0) as u16,
+            w_right_motor_speed: (high.clamp(0.0, 1.0) * 65535.0) as u16,
+        };
+        unsafe {
+            set_fn(0, &vib);
+        }
+        self.rumble_timer = self.rumble_timer.max(dur);
+    }
+
+    pub fn tick_rumble(&mut self, dt: f32) {
+        if self.rumble_timer > 0.0 {
+            self.rumble_timer = (self.rumble_timer - dt).max(0.0);
+            if self.rumble_timer == 0.0 {
+                if let Some(set_fn) = self.xinput_set_fn {
+                    let zero = XInputVibration { w_left_motor_speed: 0, w_right_motor_speed: 0 };
+                    unsafe {
+                        set_fn(0, &zero);
+                    }
+                }
+            }
         }
     }
 

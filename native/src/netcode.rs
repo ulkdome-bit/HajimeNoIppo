@@ -93,7 +93,7 @@ impl RollbackSession {
         socket
             .set_nonblocking(true)
             .map_err(|e| format!("Failed to set nonblocking: {e}"))?;
-        let mut sess = Self::from_socket(socket, Some(peer), false, local_id, input_delay.min(4));
+        let sess = Self::from_socket(socket, Some(peer), false, local_id, input_delay.min(4));
         sess.send_handshake(TAG_HANDSHAKE_REQ);
         Ok(sess)
     }
@@ -296,6 +296,9 @@ impl RollbackSession {
                     if chk_f > 0 && chk_v != 0 {
                         if let Some(&local_v) = self.local_checksums.get(&chk_f) {
                             if local_v != chk_v {
+                                if !self.desync_detected {
+                                    self.dump_desync_log(chk_f, local_v, chk_v);
+                                }
                                 self.desync_detected = true;
                             }
                         }
@@ -437,6 +440,29 @@ impl RollbackSession {
         }
 
         events
+    }
+
+    fn dump_desync_log(&self, frame: u32, local_v: u32, remote_v: u32) {
+        let base = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dir = base.join("debug_logs");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("desync_frame_{frame}.txt"));
+        let mut out = format!(
+            "DESYNC DETECTED at frame {frame}\nrole={} local={:?} remote={:?}\nlocal_checksum=0x{local_v:08X} remote_checksum=0x{remote_v:08X}\n\nRecent 30 frames (frame: local_bits remote_bits):\n",
+            if self.is_host { "HOST" } else { "CLIENT" },
+            self.local_id,
+            self.remote_id
+        );
+        let start = frame.saturating_sub(29);
+        for f in start..=frame {
+            let lb = self.local_inputs.get(&f).copied().unwrap_or(0);
+            let rb = self.remote_inputs.get(&f).copied().unwrap_or(0);
+            out.push_str(&format!("  f={f:05}: local=0x{lb:04X} remote=0x{rb:04X}\n"));
+        }
+        let _ = std::fs::write(path, out);
     }
 
     fn inputs_for_frame(&mut self, f: u32) -> (u16, u16) {

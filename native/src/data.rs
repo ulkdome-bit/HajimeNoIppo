@@ -134,6 +134,7 @@ pub enum HitType {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
 pub struct MoveData {
     pub id: MoveId,
     pub name: &'static str,
@@ -535,6 +536,7 @@ pub struct AiProfile {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
 pub struct FighterConfig {
     pub id: FighterId,
     pub bout_number: usize,

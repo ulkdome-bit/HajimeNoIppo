@@ -321,4 +321,116 @@ mod tests {
             }
         }
     }
+
+    fn bits(fid: FighterId, inp: FighterInput) -> u16 {
+        inp.to_net_bits(fid, false)
+    }
+
+    #[test]
+    fn super_weave_passes_through_and_swaps_sides() {
+        let mut s = SimState::new(FighterId::Ippo, FighterId::Miyata);
+        s.p1.x = 300.0;
+        s.p2.x = 385.0;
+        let weave_fwd = bits(FighterId::Ippo, FighterInput { move_x: 1, weave: true, ..Default::default() });
+        let neutral = 0u16;
+
+        // Frame 0: start forward weave; Frame 8 (~0.13s): chain into Super Weave!
+        for f in 0..45 {
+            let p1b = if f == 0 || f == 8 { weave_fwd } else { neutral };
+            let _ = s.step(p1b, neutral);
+        }
+        assert!(
+            s.p1.x > s.p2.x,
+            "Expected P1 to pass through and swap sides (p1.x={}, p2.x={})",
+            s.p1.x,
+            s.p2.x
+        );
+    }
+
+    #[test]
+    fn grab_counters_super_weave_throws_to_origin_and_stuns_3s() {
+        let mut s = SimState::new(FighterId::Ippo, FighterId::Miyata);
+        s.p1.x = 140.0; // Cornered near RING_LEFT
+        s.p2.x = 230.0;
+        let weave_fwd = bits(FighterId::Ippo, FighterInput { move_x: 1, weave: true, ..Default::default() });
+        let clinch = bits(FighterId::Miyata, FighterInput { attack: Some(MoveId::Clinch), ..Default::default() });
+        let neutral = 0u16;
+
+        let mut caught = false;
+        for f in 0..40 {
+            let p1b = if f == 0 || f == 8 { weave_fwd } else { neutral };
+            let p2b = if f == 10 { clinch } else { neutral };
+            let evs = s.step(p1b, p2b);
+            if evs.iter().any(|e| matches!(e, SimEvent::Combat(CombatEvent::PivotCrush { .. }))) {
+                caught = true;
+            }
+        }
+        assert!(caught, "Expected Clinch to catch Super Weave with PivotCrush");
+        assert!(s.p1.dizzy_stunned, "Expected P1 to be dizzy stunned");
+        assert!(s.p1.state == FighterState::Hitstun && s.p1.state_timer > 2.0, "Expected ~3s dizzy stun");
+        assert!(s.p1.x < s.p2.x, "Expected P1 thrown back to left corner origin side (p1={}, p2={})", s.p1.x, s.p2.x);
+    }
+
+    #[test]
+    fn clinch_beats_normal_weave_and_guard() {
+        let mut s = SimState::new(FighterId::Ippo, FighterId::Miyata);
+        s.p1.x = 400.0;
+        s.p2.x = 480.0;
+        let clinch = bits(FighterId::Ippo, FighterInput { attack: Some(MoveId::Clinch), ..Default::default() });
+        let weave = bits(FighterId::Miyata, FighterInput { move_x: -1, weave: true, ..Default::default() });
+        let mut hit = false;
+        for f in 0..20 {
+            let p1b = if f == 0 { clinch } else { 0 };
+            let p2b = if f == 4 { weave } else { 0 };
+            let evs = s.step(p1b, p2b);
+            if evs.iter().any(|e| matches!(e, SimEvent::Combat(CombatEvent::Hit { is_player_atk: true, mv: MoveId::Clinch, .. }))) {
+                hit = true;
+            }
+        }
+        assert!(hit, "Expected Clinch to beat Normal Weave at normal clinch range");
+    }
+
+    #[test]
+    fn two_hit_light_hit_confirm_chain_works() {
+        let mut s = SimState::new(FighterId::Ippo, FighterId::Miyata);
+        s.p1.x = 400.0;
+        s.p2.x = 485.0;
+        let jab = bits(FighterId::Ippo, FighterInput { attack: Some(MoveId::Jab), ..Default::default() });
+        let body_jab = bits(FighterId::Ippo, FighterInput { down: true, attack: Some(MoveId::BodyJab), ..Default::default() });
+        let mut hits = 0u32;
+        for f in 0..40 {
+            let p1b = if f == 0 { jab } else if f == 14 { body_jab } else { 0 };
+            let evs = s.step(p1b, 0);
+            for e in evs {
+                if matches!(e, SimEvent::Combat(CombatEvent::Hit { is_player_atk: true, .. })) {
+                    hits += 1;
+                }
+            }
+        }
+        assert_eq!(hits, 2, "Expected Jab -> BodyJab 2-hit light hit-confirm chain to land 2 hits");
+    }
+
+    #[test]
+    fn dizzy_stun_ends_on_first_hit_with_unscaled_combo() {
+        let mut s = SimState::new(FighterId::Ippo, FighterId::Miyata);
+        s.p1.x = 400.0;
+        s.p2.x = 480.0;
+        s.p2.state = FighterState::Hitstun;
+        s.p2.state_timer = 3.0;
+        s.p2.dizzy_stunned = true;
+        s.p2.combo_taken = 0;
+
+        let liver = bits(FighterId::Ippo, FighterInput { attack: Some(MoveId::Liver), ..Default::default() });
+        let mut landed = false;
+        for f in 0..20 {
+            let p1b = if f == 0 { liver } else { 0 };
+            let evs = s.step(p1b, 0);
+            if evs.iter().any(|e| matches!(e, SimEvent::Combat(CombatEvent::Hit { is_player_atk: true, combo: 1, .. }))) {
+                landed = true;
+            }
+        }
+        assert!(landed, "Expected first hit on dizzy opponent to start a fresh combo=1");
+        assert!(!s.p2.dizzy_stunned, "Expected dizzy_stunned to clear on first hit");
+        assert!(s.p2.state_timer < 1.0, "Expected 3s dizzy stun to be replaced by normal hitstun");
+    }
 }

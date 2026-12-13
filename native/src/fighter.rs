@@ -214,7 +214,7 @@ pub enum CombatEvent {
     WhipCrack,
     TraitProc { x: f32, y: f32, label: &'static str, fighter_id: FighterId },
     FootStep { x: f32, y: f32, dir: f32, is_back: bool, is_player: bool },
-    Whiff { x: f32, y: f32, dir: f32, is_body: bool },
+    Whiff { x: f32, y: f32, dir: f32, #[allow(dead_code)] is_body: bool },
 }
 
 #[derive(Clone)]
@@ -837,7 +837,12 @@ pub fn step_fighter(
             f.state_timer -= dt;
             f.vx *= 0.02_f32.powf(dt);
             f.x += f.vx * dt;
-            resolve_body_collision(f, opp, prev_side);
+            let eff_side = if opp.dizzy_stunned && opp.state == FighterState::Hitstun {
+                if f.x >= opp.x { 1.0 } else { -1.0 }
+            } else {
+                prev_side
+            };
+            resolve_body_collision(f, opp, eff_side);
             if f.state_timer <= 0.0 {
                 f.state = FighterState::Idle;
                 f.combo_taken = 0;
@@ -852,7 +857,12 @@ pub fn step_fighter(
             f.state_timer -= dt;
             f.vx *= 0.03_f32.powf(dt);
             f.x += f.vx * dt;
-            resolve_body_collision(f, opp, prev_side);
+            let eff_side = if opp.dizzy_stunned && opp.state == FighterState::Hitstun {
+                if f.x >= opp.x { 1.0 } else { -1.0 }
+            } else {
+                prev_side
+            };
+            resolve_body_collision(f, opp, eff_side);
             if f.state_timer <= 0.0 {
                 if let Some(i) = input {
                     if i.guard {
@@ -1078,7 +1088,12 @@ pub fn step_fighter(
             }
 
             f.x += f.vx * dt;
-            resolve_body_collision(f, opp, prev_side);
+            let eff_side = if opp.dizzy_stunned && opp.state == FighterState::Hitstun {
+                if f.x >= opp.x { 1.0 } else { -1.0 }
+            } else {
+                prev_side
+            };
+            resolve_body_collision(f, opp, eff_side);
             return;
         }
         FighterState::Idle | FighterState::Walk | FighterState::Guard => {}

@@ -207,6 +207,7 @@ impl ReplayRecorder {
     }
 }
 
+#[allow(dead_code)]
 pub struct ReplayEntry {
     pub path: PathBuf,
     pub data: ReplayData,

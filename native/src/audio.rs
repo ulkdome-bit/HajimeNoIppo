@@ -274,8 +274,12 @@ impl AudioEngine {
 
             let n = self.next_noise();
             lp += 0.28 * (n - lp);
+            let sub = (phase * 0.45).sin() * (if heavy || counter { 0.30 } else { 0.10 }) * (1.0 - t).powf(2.6);
+            let snap = if t < 0.08 { n * (if heavy || counter { 0.34 } else { 0.16 }) * (1.0 - t / 0.08) } else { 0.0 };
             let mut s = phase.sin() * (if heavy || counter { 0.42 } else { 0.24 }) * env
-                + lp * (if heavy || counter { 0.34 } else { 0.18 }) * env;
+                + lp * (if heavy || counter { 0.34 } else { 0.18 }) * env
+                + sub
+                + snap;
 
             if counter {
                 let sf = 880.0 * (0.5_f32).powf(t);

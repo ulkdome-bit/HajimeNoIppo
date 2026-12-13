@@ -63,6 +63,7 @@ pub struct MatchLog {
     pub frames: Vec<FrameLog>,
 }
 
+#[allow(dead_code)]
 pub struct DebugLogger {
     active: Option<MatchLog>,
     pub last_completed: Option<MatchLog>,
@@ -172,6 +173,7 @@ impl DebugLogger {
         }
     }
 
+    #[allow(dead_code)]
     pub fn export_latest(&mut self) -> Option<String> {
         let target = self.last_completed.as_ref().or(self.active.as_ref())?;
         let base_dir = std::env::current_exe()

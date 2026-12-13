@@ -46,6 +46,8 @@ enum DummyMode {
     GuardHigh,
     GuardBody,
     GuardAfterHit,
+    RandomBlock,
+    SuperWeaveReversal,
     CpuNormal,
     CpuHard,
 }
@@ -56,7 +58,9 @@ impl DummyMode {
             DummyMode::Stand => DummyMode::GuardHigh,
             DummyMode::GuardHigh => DummyMode::GuardBody,
             DummyMode::GuardBody => DummyMode::GuardAfterHit,
-            DummyMode::GuardAfterHit => DummyMode::CpuNormal,
+            DummyMode::GuardAfterHit => DummyMode::RandomBlock,
+            DummyMode::RandomBlock => DummyMode::SuperWeaveReversal,
+            DummyMode::SuperWeaveReversal => DummyMode::CpuNormal,
             DummyMode::CpuNormal => DummyMode::CpuHard,
             DummyMode::CpuHard => DummyMode::Stand,
         }
@@ -68,6 +72,8 @@ impl DummyMode {
             DummyMode::GuardHigh => "GUARD HIGH",
             DummyMode::GuardBody => "GUARD BODY",
             DummyMode::GuardAfterHit => "GUARD AFTER HIT",
+            DummyMode::RandomBlock => "RANDOM BLOCK",
+            DummyMode::SuperWeaveReversal => "SUPER WEAVE REV",
             DummyMode::CpuNormal => "CPU NORMAL",
             DummyMode::CpuHard => "CPU HARD",
         }
@@ -80,6 +86,7 @@ enum TrialStep {
     SpiritStep,
 }
 
+#[allow(dead_code)]
 impl TrialStep {
     fn short_label(self) -> &'static str {
         match self {
@@ -107,7 +114,6 @@ impl TrialStep {
             TrialStep::Move(MoveId::TigerSmash) => "T. SMASH",
             TrialStep::Move(MoveId::HienFang) => "HIEN FANG",
             TrialStep::Move(MoveId::BeetleUpper) => "CHAMP UP",
-            TrialStep::Move(m) => get_move(m).name,
         }
     }
 }
@@ -212,6 +218,9 @@ struct GameApp {
     training_last_hit_dmg: i32,
     training_last_scale_pct: i32,
     dummy_was_hit: bool,
+    dummy_rand_guard: bool,
+    dummy_rand_rolled: bool,
+    dummy_sw_timer: f32,
     dummy_recording: bool,
     dummy_playing: bool,
     dummy_recorded: Vec<u16>,
@@ -345,6 +354,9 @@ impl GameApp {
             training_last_hit_dmg: 0,
             training_last_scale_pct: 100,
             dummy_was_hit: false,
+            dummy_rand_guard: false,
+            dummy_rand_rolled: false,
+            dummy_sw_timer: 0.7,
             dummy_recording: false,
             dummy_playing: false,
             dummy_recorded: Vec::new(),
@@ -615,6 +627,8 @@ impl GameApp {
             7 => format!("Hit {med} or {hvy}, then immediately Weave {weave}"),
             8 => format!("Hit cornered Miyata with Gazelle: {hvy}"),
             9 => format!("Press Super: {sup} and land the barrage!"),
+            10 => format!("Corner escape: Weave {weave} forward -> press {weave} again after 0.10s!"),
+            11 => format!("Wait for Miyata's Super Weave, then catch him with Clinch: {clinch}!"),
             _ => String::new(),
         }
     }
@@ -676,9 +690,21 @@ impl GameApp {
                 1,
             ),
             9 => (
-                "10/10: DEMPSEY ROLL SUPER",
+                "10/12: DEMPSEY ROLL SUPER",
                 "At 100% Spirit, unleash your boxer's Super! (Blockable, massive guard crush)",
                 "Press Super: [I / RT] and land the barrage!",
+                1,
+            ),
+            10 => (
+                "11/12: SUPER WEAVE (SIDE-SWITCH)",
+                "Chain a 2nd Weave after 0.10s to pass through the opponent and escape the corner!",
+                "Weave forward -> Weave again to swap sides!",
+                1,
+            ),
+            11 => (
+                "12/12: WEAVE CATCH (GRAB COUNTER)",
+                "Grab (Clinch) hard-counters Super Weave with a huge AOE throw-back + 3s Dizzy Stun!",
+                "Press Clinch when Miyata Super Weaves at you!",
                 1,
             ),
             _ => ("GRADUATE!", "You mastered Kamogawa Gym!", "", 1),
@@ -708,7 +734,7 @@ impl GameApp {
         self.dummy_was_hit = false;
         self.input.clear_buffer();
 
-        if step >= 10 {
+        if step >= 12 {
             self.audio.play_bell(3);
             self.trigger_banner("GYM GRADUATE!!", GOLD, 1.8);
             return;
@@ -716,13 +742,18 @@ impl GameApp {
 
         let (px, ox) = if step == 8 {
             (780.0, 950.0) // Corner Rope Bounce setup!
+        } else if step == 10 {
+            (165.0, 265.0) // Cornered left — escape with Super Weave!
+        } else if step == 11 {
+            (540.0, 420.0) // Miyata Super Weaves through you — catch him with Clinch!
         } else if step == 3 || step == 4 {
             (465.0, 585.0) // Close range for Clinch & Weave Slip
         } else {
             (430.0, 620.0)
         };
-        self.player.reset_for_round(px, 1.0);
-        self.opponent.reset_for_round(ox, -1.0);
+        let (p_face, o_face) = if px <= ox { (1.0, -1.0) } else { (-1.0, 1.0) };
+        self.player.reset_for_round(px, p_face);
+        self.opponent.reset_for_round(ox, o_face);
         self.player.hp = self.player.max_hp;
         self.player.hp_trail = self.player.max_hp;
         self.opponent.hp = self.opponent.max_hp;
@@ -731,8 +762,10 @@ impl GameApp {
         self.dummy_mode = match step {
             1 | 3 => DummyMode::GuardHigh,
             2 => DummyMode::GuardBody,
+            11 => DummyMode::SuperWeaveReversal,
             _ => DummyMode::Stand,
         };
+        self.dummy_sw_timer = 0.55;
         self.training_auto_spirit = step == 7 || step == 9;
         self.player.spirit = match step {
             7 => 75.0,
@@ -744,7 +777,7 @@ impl GameApp {
     }
 
     fn advance_tutorial(&mut self) {
-        if !self.tutorial_mode || self.tutorial_clear_timer > 0.0 || self.tutorial_step >= 10 {
+        if !self.tutorial_mode || self.tutorial_clear_timer > 0.0 || self.tutorial_step >= 12 {
             return;
         }
         let (_, _, _, goal) = Self::tutorial_spec(self.tutorial_step);
@@ -759,7 +792,7 @@ impl GameApp {
     }
 
     fn check_tutorial_event(&mut self, ev: &CombatEvent) {
-        if !self.tutorial_mode || self.tutorial_clear_timer > 0.0 || self.tutorial_step >= 10 {
+        if !self.tutorial_mode || self.tutorial_clear_timer > 0.0 || self.tutorial_step >= 12 {
             return;
         }
         let hit = match (self.tutorial_step, ev) {
@@ -773,6 +806,8 @@ impl GameApp {
             (7, CombatEvent::SpiritStep { fighter, .. }) => *fighter == self.player.config.short_name,
             (8, CombatEvent::RopeBounce { .. }) => true,
             (9, CombatEvent::Hit { is_player_atk: true, mv, .. }) => mv.is_super(),
+            (10, CombatEvent::PivotRoll { .. }) => self.player.state == FighterState::Weave && self.player.weave_is_pivot,
+            (11, CombatEvent::PivotCrush { .. }) => self.opponent.dizzy_stunned,
             _ => false,
         };
         if hit {
@@ -1437,6 +1472,7 @@ impl GameApp {
                     let md = get_move(mv);
                     self.audio.play_guard_crush();
                     self.audio.play_crowd_roar(1.1);
+                    self.input.trigger_rumble(0.85, 0.65, 0.22);
                     self.spawn_sweat(x, y, dir, 14);
                     self.spawn_star(x, y, 52.0, GOLD);
                     self.spawn_popup(x, y - 42.0, "パリン!!", "GUARD CRUSH!!", GOLD, 1.45);
@@ -1476,6 +1512,15 @@ impl GameApp {
                     let md = get_move(mv);
                     let is_heavy = md.hit_type != HitType::Light;
                     self.audio.play_hit(is_heavy, is_counter, combo);
+                    if is_heavy || is_counter {
+                        self.input.trigger_rumble(
+                            if is_counter { 0.85 } else { 0.55 },
+                            if is_counter { 0.60 } else { 0.35 },
+                            if is_counter { 0.18 } else { 0.12 },
+                        );
+                    } else {
+                        self.input.trigger_rumble(0.20, 0.18, 0.06);
+                    }
                     self.spawn_sweat(x, y, dir, if is_counter { 16 } else if is_heavy { 12 } else { 6 });
                     if is_counter {
                         self.audio.play_crowd_roar(0.95);
@@ -1526,6 +1571,7 @@ impl GameApp {
                     self.logger.log_event(outcome, format!("{attacker} {} dmg={dmg} c={combo} adv={adv_f}F", mv.key_str()));
                 }
                 CombatEvent::Down { fighter_is_player, name, knockdowns } => {
+                    self.input.trigger_rumble(1.0, 0.85, 0.35);
                     if self.training_mode {
                         // No KOs in Training Mode — keep boxer standing in hitstun at 1 HP until auto-refill!
                         let f = if fighter_is_player { &mut self.player } else { &mut self.opponent };
@@ -1619,6 +1665,8 @@ impl GameApp {
                 }
                 CombatEvent::PivotCrush { x, y } => {
                     self.audio.play_guard_crush();
+                    self.audio.play_crowd_roar(1.0);
+                    self.input.trigger_rumble(0.95, 0.80, 0.28);
                     self.invert_timer = self.invert_timer.max(0.18);
                     self.cam_punch_zoom = self.cam_punch_zoom.max(1.20);
                     self.cam_punch_timer = self.cam_punch_timer.max(0.55);
@@ -2064,6 +2112,49 @@ impl GameApp {
                                 FighterInput::default()
                             }
                         }
+                        DummyMode::RandomBlock => {
+                            if self.player.state == FighterState::Attack {
+                                if !self.dummy_rand_rolled {
+                                    self.dummy_rand_rolled = true;
+                                    self.dummy_rand_guard = gen_range(0.0_f32, 1.0_f32) < 0.5;
+                                }
+                                if self.dummy_rand_guard {
+                                    let need_low = self
+                                        .player
+                                        .current_move
+                                        .map(|m| get_move(m).height == MoveHeight::Body)
+                                        .unwrap_or(false);
+                                    FighterInput { guard: true, down: need_low, ..Default::default() }
+                                } else {
+                                    FighterInput::default()
+                                }
+                            } else {
+                                self.dummy_rand_rolled = false;
+                                FighterInput::default()
+                            }
+                        }
+                        DummyMode::SuperWeaveReversal => {
+                            let dir = if self.player.x >= self.opponent.x { 1 } else { -1 };
+                            let dist = (self.player.x - self.opponent.x).abs();
+                            if self.opponent.state == FighterState::Weave
+                                && !self.opponent.weave_is_pivot
+                                && self.opponent.weave_elapsed >= 0.11
+                            {
+                                FighterInput { weave: true, move_x: dir, ..Default::default() }
+                            } else if self.opponent.can_act() {
+                                self.dummy_sw_timer = (self.dummy_sw_timer - dt).max(0.0);
+                                if dist > 165.0 {
+                                    FighterInput { move_x: dir, ..Default::default() }
+                                } else if self.dummy_sw_timer <= 0.0 && self.opponent.weave_cooldown <= 0.0 {
+                                    self.dummy_sw_timer = 1.45;
+                                    FighterInput { weave: true, move_x: dir, ..Default::default() }
+                                } else {
+                                    FighterInput::default()
+                                }
+                            } else {
+                                FighterInput::default()
+                            }
+                        }
                         DummyMode::CpuNormal | DummyMode::CpuHard => {
                             self.ai.get_input(dt, &self.opponent, &self.player)
                         }
@@ -2182,6 +2273,7 @@ impl GameApp {
             }
         }
 
+        self.input.tick_rumble(real_dt);
         if is_key_pressed(KeyCode::F11) {
             let next = !self.input.settings.fullscreen;
             self.input.set_fullscreen_mode(next);
@@ -2276,7 +2368,7 @@ impl GameApp {
 
         if self.training_mode {
             if self.tutorial_mode {
-                if self.tutorial_step >= 10 {
+                if self.tutorial_step >= 12 {
                     if is_key_pressed(KeyCode::Enter)
                         || is_key_pressed(KeyCode::Space)
                         || is_mouse_button_pressed(MouseButton::Left)
@@ -2289,7 +2381,7 @@ impl GameApp {
                     }
                 } else {
                     if is_key_pressed(KeyCode::Tab) {
-                        let next = (self.tutorial_step + 1).min(10);
+                        let next = (self.tutorial_step + 1).min(12);
                         self.setup_tutorial_lesson(next);
                     }
                     if is_key_pressed(KeyCode::R) {
@@ -3388,6 +3480,42 @@ impl GameApp {
     }
 
     fn draw_arena(&self) {
+        let stage_key = match self.stage {
+            StageId::KorakuenHall => "korakuen",
+            StageId::KamogawaGym => "kamogawa",
+            StageId::OsakaArena => "osaka",
+        };
+        if let Some(bg) = self.sprites.get_stage(stage_key) {
+            draw_texture_ex(
+                bg,
+                0.0,
+                0.0,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(VIRTUAL_W, VIRTUAL_H)),
+                    ..Default::default()
+                },
+            );
+            // Still draw the live physics ring ropes over the painted background!
+            let x0 = 74.0;
+            let x1 = VIRTUAL_W - 74.0;
+            let segs = 16usize;
+            let wave_amp = self.rope_impulse * self.rope_phase.sin();
+            for (ri, ry) in [310.0, 364.0, 418.0].iter().enumerate() {
+                let phase_mult = if ri == 1 { 1.15 } else { 0.85 };
+                for s in 0..segs {
+                    let t0 = s as f32 / segs as f32;
+                    let t1 = (s + 1) as f32 / segs as f32;
+                    let px0 = x0 + (x1 - x0) * t0;
+                    let px1 = x0 + (x1 - x0) * t1;
+                    let py0 = ry + (t0 * std::f32::consts::PI).sin() * wave_amp * phase_mult;
+                    let py1 = ry + (t1 * std::f32::consts::PI).sin() * wave_amp * phase_mult;
+                    draw_line(px0, py0, px1, py1, 7.0, INK);
+                    draw_line(px0, py0 - 0.8, px1, py1 - 0.8, 2.8, PAPER);
+                }
+            }
+            return;
+        }
         match self.stage {
             StageId::KorakuenHall => {
                 // Dark arena upper
@@ -4897,7 +5025,7 @@ impl GameApp {
 
     fn draw_trial_hud(&self) {
         let fid = ALL_FIGHTER_IDS[self.trial_char_idx];
-        let (title, hint, steps) = Self::trial_spec(fid, self.trial_variant_idx);
+        let (title, _hint, steps) = Self::trial_spec(fid, self.trial_variant_idx);
         let cleared = self.trial_clear_timer > 0.0;
         let cleared_count: usize = self
             .trial_cleared
@@ -4989,13 +5117,13 @@ impl GameApp {
     }
 
     fn draw_tutorial_hud(&self) {
-        if self.tutorial_step >= 10 {
+        if self.tutorial_step >= 12 {
             draw_rectangle(0.0, 0.0, VIRTUAL_W, VIRTUAL_H, Color::new(0.06, 0.06, 0.08, 0.78));
             draw_rectangle(200.0, 145.0, 700.0, 290.0, PAPER);
             draw_rectangle_lines(200.0, 145.0, 700.0, 290.0, 5.0, GOLD);
             self.txt("KAMOGAWA GYM GRADUATE!!", 285.0, 210.0, 40.0, CRIMSON);
-            self.txt("You completed all 10 boxing fundamentals & advanced techniques:", 245.0, 258.0, 20.0, INK);
-            self.txt("High/Body/Overhead/Clinch, Weave Slip, Combos, Feints, Spirit Step, Rope Bounce & Super!", 222.0, 290.0, 16.0, DARKBLUE);
+            self.txt("You completed all 12 boxing fundamentals & advanced techniques:", 245.0, 258.0, 20.0, INK);
+            self.txt("Mixups, Weave Slip, Combos, Feints, Spirit Step, Rope Bounce, Super Weave & Weave Catch!", 212.0, 290.0, 15.0, DARKBLUE);
             self.draw_menu_button(350.0, 344.0, 400.0, 52.0, "RETURN TO MAIN MENU [ENTER / CLICK]", true, true);
             return;
         }
@@ -5024,7 +5152,7 @@ impl GameApp {
         );
         if let Some(act) = Self::tutorial_primary_action(self.tutorial_step) {
             self.draw_action_icon(act, VIRTUAL_W - 78.0, box_y + 46.0, 38.0);
-        } else if self.tutorial_step == 3 {
+        } else if self.tutorial_step == 3 || self.tutorial_step == 11 {
             if self.input.pad_brand != ControllerBrand::None {
                 self.draw_pad_icon("LeftTrigger", VIRTUAL_W - 78.0, box_y + 46.0, 38.0);
             } else {
