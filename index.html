@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HAJIME NO IPPO — Korakuen Hall Boxing</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="top-bar">
+      <div class="brand">
+        <span class="jp-tag">はじめの一歩</span>
+        <h1>KORAKUEN HALL <span class="accent">TOURNAMENT</span></h1>
+      </div>
+      <div class="top-actions">
+        <button id="btn-framedata" class="ink-btn" title="Toggle Live Frame Data Meter (F)">FRAMES: OFF</button>
+        <button id="btn-debuglog" class="ink-btn" title="Open Per-Frame Match Log Viewer">MATCH LOG</button>
+        <button id="btn-settings" class="ink-btn" title="Display, Keybinds & Controller Settings">SETTINGS</button>
+        <button id="btn-mute" class="ink-btn" title="Toggle Sound">SFX: ON</button>
+        <button id="btn-help" class="ink-btn" title="Controls">CONTROLS</button>
+      </div>
+    </header>
+
+    <main class="stage-wrap">
+      <div class="manga-frame">
+        <canvas id="game-canvas" width="1100" height="600"></canvas>
+
+        <!-- Title / Menu Overlay -->
+        <div id="overlay-title" class="overlay visible">
+          <div class="title-card">
+            <div class="manga-badge">EAST JAPAN ROOKIE KING</div>
+            <h2 class="manga-title">HAJIME NO <span>IPPO</span></h2>
+            <p class="subtitle">SIDE-VIEW MANGA BOXING — 3-BOUT GAUNTLET</p>
+            <div class="bout-ladder">
+              <div class="ladder-step">
+                <img class="ladder-thumb" src="assets/miyata.jpg" alt="Ichiro Miyata" />
+                <span class="bout-num">BOUT 1</span>
+                <strong>ICHIRO MIYATA</strong>
+                <small>Counter Specialist</small>
+              </div>
+              <div class="ladder-arrow">▶</div>
+              <div class="ladder-step">
+                <img class="ladder-thumb" src="assets/mashiba.jpg" alt="Ryo Mashiba" />
+                <span class="bout-num">BOUT 2</span>
+                <strong>RYO MASHIBA</strong>
+                <small>Flicker Jab Reaper</small>
+              </div>
+              <div class="ladder-arrow">▶</div>
+              <div class="ladder-step">
+                <img class="ladder-thumb" src="assets/sendo.jpg" alt="Takeshi Sendo" />
+                <span class="bout-num">BOUT 3</span>
+                <strong>TAKESHI SENDO</strong>
+                <small>The Naniwa Tiger</small>
+              </div>
+            </div>
+            <div class="difficulty-row">
+              <span class="diff-label">DIFFICULTY:</span>
+              <button class="diff-btn active" data-diff="normal">NORMAL</button>
+              <button class="diff-btn" data-diff="hard">HARD (WORLD STAGE)</button>
+            </div>
+            <div class="menu-buttons">
+              <button id="btn-start-tournament" class="primary-btn">START TOURNAMENT</button>
+              <button id="btn-select-bout" class="secondary-btn">SELECT OPPONENT</button>
+              <button id="btn-title-settings" class="secondary-btn">SETTINGS</button>
+            </div>
+            <p class="hint-line">Tip: Weave with <kbd>SPACE</kbd> to slip punches and charge your <strong>DEMPSEY ROLL</strong> (<kbd>U</kbd>)!</p>
+          </div>
+        </div>
+
+        <!-- Opponent Select Overlay -->
+        <div id="overlay-select" class="overlay">
+          <div class="select-card">
+            <h2 class="section-title">CHOOSE YOUR OPPONENT</h2>
+            <div class="fighter-grid">
+              <button class="fighter-card" data-bout="0">
+                <img class="fc-portrait" src="assets/miyata.jpg" alt="Ichiro Miyata" />
+                <div class="fc-tag">BOUT 1 • OUT-BOXER</div>
+                <h3>ICHIRO MIYATA</h3>
+                <p>Lightning footwork and lethal <strong>Jolt Counters</strong>. Don't swing recklessly!</p>
+                <div class="fc-stats">
+                  <span>SPD ★★★★★</span>
+                  <span>PWR ★★★☆☆</span>
+                </div>
+              </button>
+              <button class="fighter-card" data-bout="1">
+                <img class="fc-portrait" src="assets/mashiba.jpg" alt="Ryo Mashiba" />
+                <div class="fc-tag">BOUT 2 • HITMAN STYLE</div>
+                <h3>RYO MASHIBA</h3>
+                <p>Insane reach with rapid <strong>Flicker Jabs</strong> and a brutal <strong>Chopping Right</strong>. Weave inside!</p>
+                <div class="fc-stats">
+                  <span>RCH ★★★★★</span>
+                  <span>PWR ★★★★☆</span>
+                </div>
+              </button>
+              <button class="fighter-card" data-bout="2">
+                <img class="fc-portrait" src="assets/sendo.jpg" alt="Takeshi Sendo" />
+                <div class="fc-tag">BOUT 3 • IN-FIGHTER</div>
+                <h3>TAKESHI SENDO</h3>
+                <p>Relentless aggression and the earth-shaking <strong>Smash</strong> uppercut. Pure grit!</p>
+                <div class="fc-stats">
+                  <span>PWR ★★★★★</span>
+                  <span>TGH ★★★★★</span>
+                </div>
+              </button>
+            </div>
+            <button id="btn-back-title" class="secondary-btn">BACK</button>
+          </div>
+        </div>
+
+        <!-- Pre-Bout Intro / Tale of the Tape -->
+        <div id="overlay-intro" class="overlay">
+          <div class="intro-card">
+            <div id="intro-bout-label" class="manga-badge">BOUT 1 OF 3</div>
+            <div class="vs-row">
+              <div class="vs-side">
+                <img class="vs-portrait" src="assets/ippo.jpg" alt="Ippo Makunouchi" />
+                <span class="corner-tag red">RED CORNER</span>
+                <h3>IPPO MAKUNOUCHI</h3>
+                <p>Peek-a-Boo In-Fighter</p>
+              </div>
+              <div class="vs-burst">VS</div>
+              <div class="vs-side">
+                <img id="intro-opp-portrait" class="vs-portrait" src="assets/miyata.jpg" alt="Ichiro Miyata" />
+                <span class="corner-tag blue">BLUE CORNER</span>
+                <h3 id="intro-opp-name">ICHIRO MIYATA</h3>
+                <p id="intro-opp-style">Counter Specialist</p>
+              </div>
+            </div>
+            <p id="intro-quote" class="manga-quote">"Show me what you've got, Makunouchi."</p>
+            <button id="btn-begin-fight" class="primary-btn">STEP INTO THE RING</button>
+          </div>
+        </div>
+
+        <!-- Post-Bout Result Overlay -->
+        <div id="overlay-result" class="overlay">
+          <div class="result-card">
+            <div id="result-badge" class="manga-badge">KNOCKOUT VICTORY</div>
+            <h2 id="result-title" class="manga-title">WINNER: IPPO!</h2>
+            <p id="result-subtitle" class="subtitle"></p>
+            <div id="result-stats" class="result-stats"></div>
+            <div class="menu-buttons">
+              <button id="btn-next-bout" class="primary-btn">NEXT BOUT</button>
+              <button id="btn-rematch" class="secondary-btn">REMATCH</button>
+              <button id="btn-review-log" class="secondary-btn">REVIEW LOG</button>
+              <button id="btn-menu" class="secondary-btn">MAIN MENU</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Controls Modal -->
+        <div id="overlay-help" class="overlay">
+          <div class="help-card">
+            <h2 class="section-title">BOXING CONTROLS</h2>
+            <div class="controls-grid">
+              <div><kbd>A</kbd> / <kbd>D</kbd> or <kbd>←</kbd> <kbd>→</kbd></div>
+              <div>Step Left / Step Right</div>
+              <div><kbd>S</kbd> or <kbd>↓</kbd></div>
+              <div>Peek-a-Boo Guard (hold to block)</div>
+              <div><kbd>W</kbd> or <kbd>SPACE</kbd></div>
+              <div>Weave Dash (brief invulnerability, closes gap)</div>
+              <div><kbd>J</kbd></div>
+              <div>Left Jab (fast, low stamina)</div>
+              <div><kbd>K</kbd></div>
+              <div>Liver Blow / Hook (heavy body shot, breaks guard)</div>
+              <div><kbd>L</kbd></div>
+              <div>Gazelle Punch (lunging uppercut, huge KO power)</div>
+              <div><kbd>U</kbd> or <kbd>E</kbd></div>
+              <div><strong>DEMPSEY ROLL</strong> (when Spirit Gauge is 100%)</div>
+              <div><kbd>F</kbd></div>
+              <div>Toggle Live 60fps Frame Data Meter</div>
+              <div><kbd>P</kbd></div>
+              <div>Pause / Resume</div>
+            </div>
+            <p class="help-tip"><strong>Combos & Frame Data:</strong> Chain <kbd>J</kbd> → <kbd>K</kbd> → <kbd>L</kbd> → <kbd>U</kbd> on hit! Block heavy rival specials to <strong>PUNISH</strong> their recovery, or hit their wind-up for a <strong>COUNTER HIT</strong>!</p>
+            <button id="btn-close-help" class="primary-btn">GOT IT</button>
+          </div>
+        </div>
+
+        <!-- Per-Frame Match Debug Log Viewer -->
+        <div id="overlay-log" class="overlay">
+          <div class="log-card">
+            <div class="log-header">
+              <div>
+                <h2 class="section-title" style="margin-bottom:2px;font-size:1.55rem;">MATCH FRAME LOG</h2>
+                <div id="log-meta" class="log-meta">No match recorded yet.</div>
+              </div>
+              <div class="log-header-actions">
+                <button id="btn-log-export" class="ink-btn">EXPORT JSON</button>
+                <button id="btn-close-log" class="ink-btn">CLOSE</button>
+              </div>
+            </div>
+
+            <div class="log-controls">
+              <button id="btn-log-prev10" class="ink-btn">-10F</button>
+              <button id="btn-log-prev1" class="ink-btn">-1F</button>
+              <input id="log-scrubber" type="range" min="0" max="0" value="0" />
+              <button id="btn-log-next1" class="ink-btn">+1F</button>
+              <button id="btn-log-next10" class="ink-btn">+10F</button>
+              <button id="btn-log-prevev" class="ink-btn">◀ EVENT</button>
+              <button id="btn-log-nextev" class="ink-btn">EVENT ▶</button>
+            </div>
+
+            <div id="log-frame-view" class="log-frame-view"></div>
+          </div>
+        </div>
+
+        <!-- Pause Modal (accessible mid-match via P / Esc / Start) -->
+        <div id="overlay-pause" class="overlay">
+          <div class="pause-card">
+            <div class="manga-badge">BOUT PAUSED</div>
+            <h2 class="section-title" style="margin-bottom:16px;">PAUSED</h2>
+            <div class="pause-buttons">
+              <button id="btn-pause-resume" class="primary-btn">RESUME</button>
+              <button id="btn-pause-rematch" class="secondary-btn">RESTART BOUT</button>
+              <button id="btn-pause-settings" class="secondary-btn">SETTINGS</button>
+              <button id="btn-pause-menu" class="secondary-btn">MAIN MENU</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Settings Modal (Display, Keyboard & Controller Bindings) -->
+        <div id="overlay-settings" class="overlay">
+          <div class="settings-card">
+            <div class="settings-header">
+              <div>
+                <h2 class="section-title" style="margin-bottom:2px;font-size:1.65rem;">SETTINGS</h2>
+                <div id="settings-pad-status" class="pad-status">Controller: None detected (plug in Xbox/PS/USB pad & press any button)</div>
+              </div>
+              <button id="btn-close-settings" class="ink-btn">CLOSE</button>
+            </div>
+
+            <div class="settings-section">
+              <div class="settings-section-title">WINDOW &amp; DISPLAY</div>
+              <div class="display-actions">
+                <button id="btn-disp-windowed" class="diff-btn active">WINDOWED</button>
+                <button id="btn-disp-fullscreen" class="diff-btn">FULLSCREEN (F11)</button>
+                <button id="btn-disp-minimize" class="ink-btn">MINIMIZE</button>
+                <button id="btn-disp-exit" class="ink-btn danger-btn">EXIT GAME</button>
+              </div>
+            </div>
+
+            <div class="settings-section">
+              <div class="settings-section-title">
+                CONTROLS — CLICK ANY BINDING TO REBIND (KEYBOARD OR CONTROLLER)
+              </div>
+              <div id="settings-binds-table" class="binds-table"></div>
+            </div>
+
+            <div class="settings-footer">
+              <button id="btn-reset-settings" class="secondary-btn" style="padding:8px 18px;font-size:0.92rem;">RESET DEFAULTS</button>
+              <button id="btn-save-settings" class="primary-btn" style="padding:8px 22px;font-size:0.95rem;">DONE</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <footer id="controls-bar" class="controls-bar">
+      <span><kbd>A</kbd><kbd>D</kbd> Move</span>
+      <span><kbd>S</kbd> Guard</span>
+      <span><kbd>SPACE</kbd> Weave</span>
+      <span><kbd>J</kbd> Jab</span>
+      <span><kbd>K</kbd> Liver Blow</span>
+      <span><kbd>L</kbd> Gazelle Punch</span>
+      <span class="special-hint"><kbd>U</kbd> Dempsey Roll (100% Spirit)</span>
+    </footer>
+  </div>
+
+  <script src="js/audio.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/settings.js"></script>
+  <script src="js/debuglog.js"></script>
+  <script src="js/sprites.js"></script>
+  <script src="js/fighter.js"></script>
+  <script src="js/ai.js"></script>
+  <script src="js/renderer.js"></script>
+  <script src="js/game.js"></script>
+</body>
+</html>

@@ -1,0 +1,836 @@
+use crate::data::{get_move, AiProfile, FighterId, MoveHeight, MoveId, FPS, RING_LEFT, RING_RIGHT};
+use crate::fighter::{ConnectResult, Fighter, FighterInput, FighterState, MovePhase};
+use macroquad::rand::gen_range;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Difficulty {
+    Normal,
+    Hard,
+}
+
+impl Difficulty {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Difficulty::Normal => "normal",
+            Difficulty::Hard => "hard",
+        }
+    }
+}
+
+pub struct RivalAI {
+    pub fighter_id: FighterId,
+    pub profile: AiProfile,
+    pub is_hard: bool,
+
+    think_timer: f32,
+    desired_move_x: i8,
+    guard_timer: f32,
+    guard_low_choice: bool,
+    retreat_timer: f32,
+    burst_count: u32,
+    pub queued_follow_up: Option<MoveId>,
+    queued_weave: bool,
+    post_weave_punish: bool,
+
+    last_player_move: Option<MoveId>,
+    last_tracked_instance: Option<MoveId>,
+    pub player_repeat_count: u32,
+    pub player_guard_duration: f32,
+    reacted_to_current: bool,
+    attack_visible_timer: f32,
+}
+
+impl RivalAI {
+    pub fn new(fighter_id: FighterId, profile: AiProfile, diff: Difficulty) -> Self {
+        Self {
+            fighter_id,
+            profile,
+            is_hard: diff == Difficulty::Hard,
+            think_timer: 0.22,
+            desired_move_x: 0,
+            guard_timer: 0.0,
+            guard_low_choice: false,
+            retreat_timer: 0.0,
+            burst_count: 0,
+            queued_follow_up: None,
+            queued_weave: false,
+            post_weave_punish: false,
+            last_player_move: None,
+            last_tracked_instance: None,
+            player_repeat_count: 0,
+            player_guard_duration: 0.0,
+            reacted_to_current: false,
+            attack_visible_timer: 0.0,
+        }
+    }
+
+    fn scale_chance(&self, base: f32) -> f32 {
+        if !self.is_hard {
+            base
+        } else {
+            (base * 1.24 + 0.06).min(0.84)
+        }
+    }
+
+    fn reaction_delay(&self) -> f32 {
+        let mult = if self.is_hard { 0.68 } else { 1.0 };
+        gen_range(self.profile.reaction_min, self.profile.reaction_max) * mult
+    }
+
+    fn rand01() -> f32 {
+        gen_range(0.0_f32, 1.0_f32)
+    }
+
+    fn track_habits(&mut self, dt: f32, player: &Fighter) {
+        if player.is_guarding() {
+            self.player_guard_duration += dt;
+        } else {
+            self.player_guard_duration = (self.player_guard_duration - dt * 2.0).max(0.0);
+        }
+
+        if player.state == FighterState::Attack && player.move_phase == MovePhase::Startup {
+            self.attack_visible_timer += dt;
+            if player.current_move != self.last_tracked_instance {
+                self.last_tracked_instance = player.current_move;
+                self.reacted_to_current = false;
+                self.attack_visible_timer = dt;
+                if player.current_move == self.last_player_move {
+                    self.player_repeat_count += 1;
+                } else {
+                    self.last_player_move = player.current_move;
+                    self.player_repeat_count = 1;
+                }
+            }
+        } else if player.state != FighterState::Attack {
+            self.last_tracked_instance = None;
+            self.reacted_to_current = false;
+            self.attack_visible_timer = 0.0;
+        }
+    }
+
+    fn pick_interrupt_move(&self, me: &Fighter, dist: f32, p_rem_startup_f: i32) -> Option<MoveId> {
+        if me.stamina < 12.0 {
+            return None;
+        }
+        let flicker = get_move(MoveId::FlickerJab);
+        if self.fighter_id == FighterId::Mashiba
+            && dist <= flicker.range
+            && flicker.startup_f < p_rem_startup_f
+        {
+            return Some(MoveId::FlickerJab);
+        }
+        let jab = get_move(MoveId::Jab);
+        if dist <= jab.range && jab.startup_f < p_rem_startup_f {
+            return Some(MoveId::Jab);
+        }
+        None
+    }
+
+    fn pick_punish_move(&self, me: &Fighter, dist: f32, p_rem_rec_f: i32) -> Option<MoveId> {
+        if me.stamina < 14.0 {
+            return None;
+        }
+        let spec = get_move(self.profile.special_move);
+        if me.stamina >= spec.stamina_cost && dist <= spec.range && spec.startup_f <= p_rem_rec_f + 2 {
+            return Some(self.profile.special_move);
+        }
+        let med_id = self.fighter_id.med_move();
+        let med = get_move(med_id);
+        if me.stamina >= med.stamina_cost && dist <= med.range && med.startup_f <= p_rem_rec_f + 1 {
+            return Some(med_id);
+        }
+        let flicker = get_move(MoveId::FlickerJab);
+        if self.fighter_id == FighterId::Mashiba
+            && dist <= flicker.range
+            && flicker.startup_f <= p_rem_rec_f + 1
+        {
+            return Some(MoveId::FlickerJab);
+        }
+        let jab = get_move(MoveId::Jab);
+        if dist <= jab.range && jab.startup_f <= p_rem_rec_f + 1 {
+            return Some(MoveId::Jab);
+        }
+        None
+    }
+
+    pub fn get_input(&mut self, dt: f32, me: &Fighter, player: &Fighter) -> FighterInput {
+        let mut inp = FighterInput::default();
+        if me.state == FighterState::Down || player.state == FighterState::Down {
+            self.queued_follow_up = None;
+            self.queued_weave = false;
+            self.burst_count = 0;
+            self.post_weave_punish = false;
+            self.guard_timer = 0.0;
+            self.retreat_timer = 0.0;
+            return inp;
+        }
+
+        self.track_habits(dt, player);
+
+        let dist = (player.x - me.x).abs();
+        let dir_to_p: i8 = if player.x >= me.x { 1 } else { -1 };
+        let player_approaching = player.vx * (dir_to_p as f32) < -40.0;
+        let near_wall = (dir_to_p > 0 && me.x < RING_LEFT + 125.0)
+            || (dir_to_p < 0 && me.x > RING_RIGHT - 125.0);
+
+        // 1. Queued cancel follow-up
+        if me.state == FighterState::Attack && me.connect_result != ConnectResult::None {
+            if self.queued_weave && me.can_cancel_weave() && !near_wall {
+                inp.weave = true;
+                inp.move_x = -dir_to_p;
+                self.queued_weave = false;
+                return inp;
+            }
+            if let Some(next_mv) = self.queued_follow_up {
+                if me.can_cancel_into(next_mv) {
+                    inp.attack = Some(next_mv);
+                    self.queued_follow_up = None;
+                    return inp;
+                }
+            }
+        }
+
+        // 1b. Guard Crush Capitalize! Never let a shattered guard go unpunished.
+        if player.guard_crushed && player.state == FighterState::Hitstun {
+            self.guard_timer = 0.0;
+            self.retreat_timer = 0.0;
+            self.think_timer = 0.0;
+
+            let spec_id = self.profile.special_move;
+            let spec = get_move(spec_id);
+            let liver = get_move(MoveId::Liver);
+
+            // Cancel straight out of the guard-breaking attack if possible
+            if me.state == FighterState::Attack && me.connect_result == ConnectResult::Hit {
+                if me.can_cancel_into(spec_id)
+                    && dist <= spec.range + 14.0
+                    && me.stamina >= spec.stamina_cost
+                {
+                    inp.attack = Some(spec_id);
+                    self.queued_follow_up = None;
+                    return inp;
+                }
+                if me.can_cancel_into(MoveId::Liver)
+                    && dist <= liver.range + 10.0
+                    && me.stamina >= liver.stamina_cost
+                {
+                    inp.attack = Some(MoveId::Liver);
+                    if self.fighter_id == FighterId::Sendo {
+                        self.queued_follow_up = Some(MoveId::Smash);
+                    }
+                    return inp;
+                }
+            }
+
+            if me.can_act() {
+                let rem_f = (player.state_timer * FPS).round() as i32;
+                if dist <= spec.range
+                    && me.stamina >= spec.stamina_cost
+                    && spec.startup_f <= rem_f + 4
+                {
+                    inp.attack = Some(spec_id);
+                    self.think_timer = self.reaction_delay() * 0.7;
+                    return inp;
+                }
+                if dist <= liver.range
+                    && me.stamina >= liver.stamina_cost
+                    && liver.startup_f <= rem_f + 2
+                {
+                    inp.attack = Some(MoveId::Liver);
+                    if self.fighter_id == FighterId::Sendo && me.stamina >= liver.stamina_cost + spec.stamina_cost {
+                        self.queued_follow_up = Some(MoveId::Smash);
+                    }
+                    self.think_timer = self.reaction_delay() * 0.7;
+                    return inp;
+                }
+                if self.fighter_id == FighterId::Mashiba {
+                    let fl = get_move(MoveId::FlickerJab);
+                    if dist <= fl.range && me.stamina >= fl.stamina_cost {
+                        inp.attack = Some(MoveId::FlickerJab);
+                        self.queued_follow_up = Some(MoveId::ChoppingRight);
+                        self.think_timer = self.reaction_delay() * 0.7;
+                        return inp;
+                    }
+                }
+                let jab = get_move(MoveId::Jab);
+                if dist <= jab.range && me.stamina >= jab.stamina_cost {
+                    inp.attack = Some(MoveId::Jab);
+                    self.queued_follow_up = Some(MoveId::Liver);
+                    self.think_timer = self.reaction_delay() * 0.7;
+                    return inp;
+                }
+                // Pushed slightly out of range — sprint forward immediately to cash out!
+                inp.move_x = dir_to_p;
+                return inp;
+            }
+        }
+
+        // 2. Post-weave counter (supports weave-cancel after a clean SLIP or on Hard!)
+        let ai_can_weave_cancel = me.can_cancel_from_weave()
+            && (me.weave_slipped || (self.is_hard && matches!(self.fighter_id, FighterId::Miyata | FighterId::Sendo)));
+        if self.post_weave_punish && (me.can_act() || ai_can_weave_cancel) {
+            self.post_weave_punish = false;
+            let spec = get_move(self.profile.special_move);
+            if dist <= spec.range + 16.0 && me.stamina >= spec.stamina_cost {
+                inp.attack = Some(self.profile.special_move);
+                self.think_timer = self.reaction_delay();
+                return inp;
+            }
+            let liver = get_move(MoveId::Liver);
+            if dist <= liver.range + 10.0 && me.stamina >= liver.stamina_cost {
+                inp.attack = Some(MoveId::Liver);
+                self.think_timer = self.reaction_delay();
+                return inp;
+            }
+        }
+
+        // 3. Active guard timer (with block-punish)
+        if self.guard_timer > 0.0 {
+            // Spirit Supers are unblockable — drop guard immediately!
+            if player.state == FighterState::Attack
+                && player.current_move.map(|m| m.is_super()).unwrap_or(false)
+            {
+                self.guard_timer = 0.0;
+            }
+        }
+        if self.guard_timer > 0.0 {
+            self.guard_timer -= dt;
+            if player.state == FighterState::Attack
+                && player.move_phase == MovePhase::Recovery
+                && me.state != FighterState::Blockstun
+            {
+                let p_rem = (player.move_timer * FPS).round() as i32;
+                if let Some(punish) = self.pick_punish_move(me, dist, p_rem) {
+                    if Self::rand01() < if self.is_hard { 0.78 } else { 0.48 } {
+                        self.guard_timer = 0.0;
+                        inp.attack = Some(punish);
+                        self.think_timer = self.reaction_delay();
+                        return inp;
+                    }
+                }
+            }
+            if player.state != FighterState::Attack && dist > 145.0 {
+                self.guard_timer = 0.0;
+            } else {
+                inp.guard = true;
+                inp.down = self.guard_low_choice;
+                return inp;
+            }
+        }
+
+        if self.retreat_timer > 0.0 {
+            self.retreat_timer -= dt;
+            if near_wall {
+                self.retreat_timer = 0.0;
+            } else {
+                inp.move_x = -dir_to_p;
+                return inp;
+            }
+        }
+
+        // 3b. Continuous Anti-Barrage Super Defense (Dempsey Roll / Reaper Barrage!)
+        if player.state == FighterState::Attack
+            && player.current_move.map(|m| m.is_barrage()).unwrap_or(false)
+            && matches!(player.move_phase, MovePhase::Startup | MovePhase::Active)
+        {
+            self.guard_timer = 0.0;
+            self.think_timer = (self.think_timer - dt).max(0.0);
+            if me.can_act() {
+                let dempsey_range = get_move(player.current_move.unwrap()).range;
+                let jab = get_move(MoveId::Jab);
+                let flicker = get_move(MoveId::FlickerJab);
+
+                // Mashiba can snipe Dempsey from outside its 136px reach with Flicker Jab!
+                if self.fighter_id == FighterId::Mashiba
+                    && dist > dempsey_range - 4.0
+                    && dist <= flicker.range
+                    && me.stamina >= flicker.stamina_cost
+                    && self.think_timer <= 0.0
+                {
+                    if Self::rand01() < if self.is_hard { 0.85 } else { 0.58 } {
+                        inp.attack = Some(MoveId::FlickerJab);
+                        self.think_timer = 0.16;
+                        return inp;
+                    }
+                }
+
+                // Inside or near Dempsey's danger zone: evade continuously or counter-interrupt!
+                if dist <= dempsey_range + 30.0 {
+                    // 1. Back-weave out of the hurricane whenever off cooldown and not cornered
+                    if !near_wall
+                        && me.weave_cooldown <= 0.0
+                        && me.stamina >= 12.0
+                        && dist <= dempsey_range + 16.0
+                    {
+                        inp.weave = true;
+                        inp.move_x = -dir_to_p;
+                        self.post_weave_punish = false;
+                        self.retreat_timer = 0.16;
+                        return inp;
+                    }
+
+                    // 2. Cornered or caught in-between swings: attempt a fast counter-stop!
+                    let swing_window = player.move_phase == MovePhase::Startup
+                        || player.dempsey_hit_timer >= 0.11;
+                    if swing_window && self.think_timer <= 0.0 {
+                        let counter_chance = if near_wall {
+                            if self.is_hard { 0.82 } else { 0.55 }
+                        } else if self.fighter_id == FighterId::Miyata {
+                            if self.is_hard { 0.65 } else { 0.35 }
+                        } else if self.fighter_id == FighterId::Sendo {
+                            if self.is_hard { 0.60 } else { 0.35 }
+                        } else {
+                            if self.is_hard { 0.45 } else { 0.25 }
+                        };
+
+                        if Self::rand01() < counter_chance {
+                            if self.fighter_id == FighterId::Mashiba
+                                && dist <= flicker.range
+                                && me.stamina >= flicker.stamina_cost
+                            {
+                                inp.attack = Some(MoveId::FlickerJab);
+                                self.think_timer = 0.18;
+                                return inp;
+                            }
+                            if dist <= jab.range && me.stamina >= jab.stamina_cost {
+                                inp.attack = Some(MoveId::Jab);
+                                self.think_timer = 0.16;
+                                return inp;
+                            }
+                        }
+                    }
+
+                    // 3. Otherwise keep backpedaling out of the remaining swings!
+                    if !near_wall {
+                        inp.move_x = -dir_to_p;
+                        return inp;
+                    }
+                } else {
+                    // Safely outside Dempsey reach: hold distance (or Miyata/Mashiba punish near end)
+                    if self.fighter_id == FighterId::Miyata
+                        && dist <= get_move(MoveId::JoltCounter).range + 8.0
+                        && player.move_timer <= 0.28
+                        && me.stamina >= get_move(MoveId::JoltCounter).stamina_cost
+                        && Self::rand01() < if self.is_hard { 0.72 } else { 0.42 }
+                    {
+                        inp.attack = Some(MoveId::JoltCounter);
+                        self.think_timer = 0.25;
+                        return inp;
+                    }
+                    if !near_wall && dist < dempsey_range + 55.0 {
+                        inp.move_x = -dir_to_p;
+                    }
+                    return inp;
+                }
+            }
+            return inp;
+        }
+
+        // 4. Reactive Defense, Whiff Punish & Human Reaction Gate
+        if player.state == FighterState::Attack {
+            if player.move_phase == MovePhase::Recovery && me.can_act() && !self.reacted_to_current {
+                let p_rem = (player.move_timer * FPS).round() as i32;
+                if let Some(punish) = self.pick_punish_move(me, dist, p_rem) {
+                    self.reacted_to_current = true;
+                    let chance = if self.fighter_id == FighterId::Miyata {
+                        self.scale_chance(0.62)
+                    } else {
+                        self.scale_chance(0.46)
+                    };
+                    if Self::rand01() < chance {
+                        inp.attack = Some(punish);
+                        self.think_timer = self.reaction_delay();
+                        return inp;
+                    }
+                }
+            }
+
+            let min_react = if self.is_hard { 0.11 } else { 0.15 };
+            let can_react = self.attack_visible_timer >= min_react
+                || (self.player_repeat_count >= 2 && self.attack_visible_timer >= 0.04);
+
+            if player.move_phase == MovePhase::Startup
+                && me.can_act()
+                && dist < 156.0
+                && !self.reacted_to_current
+                && can_react
+            {
+                self.reacted_to_current = true;
+
+                let p_rem_start = (player.move_timer * FPS).round() as i32;
+                let interrupt = self.pick_interrupt_move(me, dist, p_rem_start);
+                let spam_boost = if self.player_repeat_count >= 3 {
+                    if self.is_hard { 0.14 } else { 0.08 }
+                } else {
+                    0.0
+                };
+
+                let w_guard = self.profile.guard_chance * if self.is_hard { 1.15 } else { 1.0 } + spam_boost;
+                let w_weave = if me.weave_cooldown <= 0.0 {
+                    self.profile.weave_chance * if self.is_hard { 1.15 } else { 1.0 } + spam_boost * 0.6
+                } else {
+                    0.0
+                };
+                let w_int = if interrupt.is_some() {
+                    self.profile.counter_tendency * if self.is_hard { 1.1 } else { 0.9 }
+                } else {
+                    0.0
+                };
+                let w_miss = if self.is_hard { 0.16 } else { 0.32 };
+
+                let r = Self::rand01() * (w_guard + w_weave + w_int + w_miss);
+                if r < w_guard {
+                    self.guard_timer = gen_range(0.22, 0.36);
+                    let incoming_body = player
+                        .current_move
+                        .map(|m| get_move(m).height == MoveHeight::Body)
+                        .unwrap_or(false);
+                    let read_acc = if self.is_hard { 0.78 } else { 0.52 };
+                    self.guard_low_choice = if Self::rand01() < read_acc {
+                        incoming_body
+                    } else {
+                        !incoming_body
+                    };
+                    inp.guard = true;
+                    inp.down = self.guard_low_choice;
+                    self.think_timer = 0.18;
+                    return inp;
+                } else if r < w_guard + w_weave {
+                    inp.weave = true;
+                    inp.move_x = if near_wall || self.fighter_id == FighterId::Sendo {
+                        dir_to_p
+                    } else {
+                        -dir_to_p
+                    };
+                    self.post_weave_punish = Self::rand01() < if self.is_hard { 0.72 } else { 0.45 };
+                    self.think_timer = self.reaction_delay() * 0.85;
+                    return inp;
+                } else if r < w_guard + w_weave + w_int {
+                    if let Some(imv) = interrupt {
+                        inp.attack = Some(imv);
+                        if imv == MoveId::Jab && Self::rand01() < self.scale_chance(0.55) {
+                            self.queued_follow_up = Some(MoveId::Liver);
+                        }
+                        self.think_timer = self.reaction_delay();
+                        return inp;
+                    }
+                }
+            }
+        }
+
+        // 5. Boss-specific neutral & corner strategy
+        self.think_timer -= dt;
+        if self.think_timer > 0.0 {
+            if near_wall && self.desired_move_x == -dir_to_p {
+                self.desired_move_x = 0;
+            }
+            inp.move_x = self.desired_move_x;
+            return inp;
+        }
+        self.think_timer = self.reaction_delay();
+
+        let low_st = if self.fighter_id == FighterId::Sendo { 16.0 } else { 24.0 };
+        if me.stamina < low_st {
+            if !near_wall && self.fighter_id != FighterId::Sendo {
+                self.retreat_timer = 0.32;
+                self.desired_move_x = -dir_to_p;
+                inp.move_x = self.desired_move_x;
+            } else {
+                self.guard_timer = 0.26;
+                inp.guard = true;
+            }
+            return inp;
+        }
+
+        // Anti-turtle Clinch Break when player holds guard up close!
+        if self.player_guard_duration > 0.65 && dist <= 86.0 && me.stamina >= 16.0 {
+            if Self::rand01() < if self.is_hard { 0.55 } else { 0.32 } {
+                inp.attack = Some(MoveId::Clinch);
+                self.think_timer = self.reaction_delay();
+                return inp;
+            }
+        }
+
+        // Unleash 100% Spirit Super when in clean range!
+        if me.spirit >= 100.0 && me.can_act() {
+            let sup = get_move(self.fighter_id.super_move());
+            if dist <= sup.range - 6.0 && Self::rand01() < if self.is_hard { 0.72 } else { 0.45 } {
+                inp.dempsey = true;
+                self.think_timer = self.reaction_delay();
+                return inp;
+            }
+        }
+
+        match self.fighter_id {
+            FighterId::Miyata => self.think_miyata(me, player, dist, dir_to_p, player_approaching, near_wall, inp),
+            FighterId::Mashiba => self.think_mashiba(me, player, dist, dir_to_p, player_approaching, near_wall, inp),
+            FighterId::Sendo => self.think_sendo(me, player, dist, dir_to_p, inp),
+            FighterId::Ippo => self.think_ippo(me, player, dist, dir_to_p, inp),
+        }
+    }
+
+    fn think_miyata(
+        &mut self, me: &Fighter, player: &Fighter, dist: f32, dir_to_p: i8,
+        player_approaching: bool, near_wall: bool, mut inp: FighterInput,
+    ) -> FighterInput {
+        let is_lethal = player.hp <= 16.0;
+        let jab = get_move(MoveId::Jab);
+        let liver = get_move(MoveId::Liver);
+
+        if near_wall && dist < 118.0 {
+            if !is_lethal && me.weave_cooldown <= 0.0 && Self::rand01() < self.scale_chance(0.55) {
+                inp.weave = true;
+                inp.move_x = dir_to_p;
+                return inp;
+            }
+            inp.attack = Some(MoveId::Jab);
+            self.queued_follow_up = Some(MoveId::Liver);
+            return inp;
+        }
+
+        if dist < 96.0 {
+            if is_lethal || Self::rand01() < self.scale_chance(0.52) {
+                inp.attack = Some(MoveId::Jab);
+                if is_lethal || Self::rand01() >= 0.55 {
+                    self.queued_follow_up = Some(MoveId::Liver);
+                } else {
+                    self.queued_weave = true;
+                }
+                return inp;
+            }
+            if me.weave_cooldown <= 0.0 && Self::rand01() < self.scale_chance(0.5) {
+                inp.weave = true;
+                inp.move_x = -dir_to_p;
+                return inp;
+            }
+            self.desired_move_x = -dir_to_p;
+            inp.move_x = self.desired_move_x;
+            return inp;
+        }
+
+        if player_approaching && player.state != FighterState::Attack && dist <= 140.0 && me.stamina > 30.0 {
+            if dist > 108.0 && Self::rand01() < self.scale_chance(0.42) {
+                inp.attack = Some(MoveId::JoltCounter);
+                return inp;
+            }
+            if dist <= jab.range {
+                inp.attack = Some(MoveId::Jab);
+                if is_lethal || Self::rand01() < self.scale_chance(0.45) {
+                    self.queued_follow_up = Some(MoveId::Liver);
+                }
+                return inp;
+            }
+        }
+
+        if dist <= 136.0 && (is_lethal || Self::rand01() < self.scale_chance(0.58)) {
+            let r = Self::rand01();
+            if self.player_guard_duration > 0.65 && dist <= liver.range {
+                inp.attack = Some(MoveId::Liver);
+            } else if dist <= jab.range && r < 0.62 {
+                inp.attack = Some(MoveId::Jab);
+                if is_lethal || Self::rand01() < self.scale_chance(0.5) {
+                    self.queued_follow_up = Some(MoveId::Liver);
+                }
+            } else if dist <= liver.range && r < 0.84 {
+                inp.attack = Some(MoveId::Liver);
+            } else if me.stamina > 36.0 && player.state != FighterState::Attack {
+                inp.attack = Some(MoveId::JoltCounter);
+            }
+            return inp;
+        }
+
+        self.desired_move_x = if dist > 152.0 {
+            dir_to_p
+        } else if dist < 118.0 && !near_wall {
+            -dir_to_p
+        } else {
+            let d = Self::rand01();
+            if d < 0.42 { dir_to_p } else if !near_wall && d < 0.72 { -dir_to_p } else { 0 }
+        };
+        inp.move_x = self.desired_move_x;
+        inp
+    }
+
+    fn think_mashiba(
+        &mut self, me: &Fighter, player: &Fighter, dist: f32, dir_to_p: i8,
+        player_approaching: bool, near_wall: bool, mut inp: FighterInput,
+    ) -> FighterInput {
+        let flicker = get_move(MoveId::FlickerJab);
+        let chop = get_move(MoveId::ChoppingRight);
+        let is_lethal = player.hp <= 16.0;
+
+        if dist >= 112.0 && dist <= flicker.range {
+            if dist <= chop.range
+                && player.state != FighterState::Attack
+                && (self.player_guard_duration > 0.6 || self.burst_count >= 2 || player_approaching)
+                && me.stamina >= chop.stamina_cost
+                && Self::rand01() < self.scale_chance(0.55)
+            {
+                inp.attack = Some(MoveId::ChoppingRight);
+                self.burst_count = 0;
+                return inp;
+            }
+            if me.stamina >= flicker.stamina_cost && (is_lethal || Self::rand01() < self.scale_chance(0.74)) {
+                inp.attack = Some(MoveId::FlickerJab);
+                self.burst_count += 1;
+                if dist <= chop.range && (is_lethal || Self::rand01() < self.scale_chance(0.52)) {
+                    self.queued_follow_up = Some(MoveId::ChoppingRight);
+                }
+                self.think_timer *= 0.76;
+                return inp;
+            }
+        }
+
+        if dist < 112.0 {
+            if is_lethal || near_wall {
+                if is_lethal || Self::rand01() < self.scale_chance(0.6) {
+                    inp.attack = Some(MoveId::Jab);
+                    self.queued_follow_up = Some(MoveId::Liver);
+                    return inp;
+                }
+                if me.weave_cooldown <= 0.0 {
+                    inp.weave = true;
+                    inp.move_x = dir_to_p;
+                    return inp;
+                }
+            }
+            if me.weave_cooldown <= 0.0 && !near_wall && Self::rand01() < self.scale_chance(0.45) {
+                inp.weave = true;
+                inp.move_x = -dir_to_p;
+                return inp;
+            }
+            if Self::rand01() < self.scale_chance(0.55) {
+                inp.attack = Some(MoveId::Jab);
+                return inp;
+            }
+            self.desired_move_x = if near_wall { dir_to_p } else { -dir_to_p };
+            inp.move_x = self.desired_move_x;
+            return inp;
+        }
+
+        self.burst_count = 0;
+        self.desired_move_x = if dist > 168.0 { dir_to_p } else { 0 };
+        inp.move_x = self.desired_move_x;
+        inp
+    }
+
+    fn think_sendo(
+        &mut self, me: &Fighter, player: &Fighter, dist: f32, dir_to_p: i8, mut inp: FighterInput,
+    ) -> FighterInput {
+        let smash = get_move(MoveId::Smash);
+        let liver = get_move(MoveId::Liver);
+        let jab = get_move(MoveId::Jab);
+        let tiger_rage = me.hp / me.max_hp < 0.52 || me.knockdowns > 0;
+        let is_lethal = player.hp <= 20.0;
+        if tiger_rage {
+            self.think_timer *= 0.74;
+        }
+
+        if dist <= smash.range {
+            if self.player_guard_duration > 0.45
+                && me.stamina >= smash.stamina_cost
+                && Self::rand01() < self.scale_chance(0.76)
+            {
+                inp.attack = Some(MoveId::Smash);
+                return inp;
+            }
+            let aggro = if is_lethal {
+                0.94
+            } else if tiger_rage {
+                self.scale_chance(0.88)
+            } else {
+                self.scale_chance(0.78)
+            };
+            if Self::rand01() < aggro {
+                let r = Self::rand01();
+                if dist <= jab.range && r < 0.36 {
+                    inp.attack = Some(MoveId::Jab);
+                    self.queued_follow_up = Some(MoveId::Liver);
+                } else if dist <= liver.range && r < 0.68 {
+                    inp.attack = Some(MoveId::Liver);
+                    if me.stamina >= liver.stamina_cost + smash.stamina_cost
+                        && (is_lethal || tiger_rage || Self::rand01() < self.scale_chance(0.62))
+                    {
+                        self.queued_follow_up = Some(MoveId::Smash);
+                    }
+                } else if me.stamina >= smash.stamina_cost {
+                    inp.attack = Some(MoveId::Smash);
+                } else if dist <= jab.range {
+                    inp.attack = Some(MoveId::Jab);
+                }
+                return inp;
+            }
+        }
+
+        if dist > 112.0 && dist < 220.0 && me.weave_cooldown <= 0.0
+            && Self::rand01() < self.scale_chance(if tiger_rage { 0.58 } else { 0.38 })
+        {
+            inp.weave = true;
+            inp.move_x = dir_to_p;
+            self.post_weave_punish = true;
+            return inp;
+        }
+
+        self.desired_move_x = if dist > 86.0 { dir_to_p } else { 0 };
+        inp.move_x = self.desired_move_x;
+        inp
+    }
+
+    fn think_ippo(
+        &mut self, me: &Fighter, player: &Fighter, dist: f32, dir_to_p: i8, mut inp: FighterInput,
+    ) -> FighterInput {
+        let jab = get_move(MoveId::Jab);
+        let liver = get_move(MoveId::Liver);
+        let gazelle = get_move(MoveId::Gazelle);
+        let is_lethal = player.hp <= 18.0;
+
+        // Mid-range Peek-a-Boo step-in weave!
+        if dist > 118.0 && dist < 215.0 && me.weave_cooldown <= 0.0 && me.stamina >= 28.0 {
+            if Self::rand01() < self.scale_chance(0.46) {
+                inp.weave = true;
+                inp.move_x = dir_to_p;
+                self.post_weave_punish = Self::rand01() < if self.is_hard { 0.72 } else { 0.45 };
+                return inp;
+            }
+        }
+
+        // Inside the pocket: Peek-a-Boo Jab -> Liver Blow -> Gazelle Punch!
+        if dist <= jab.range {
+            if self.player_guard_duration > 0.55 && dist <= liver.range && me.stamina >= liver.stamina_cost {
+                inp.attack = Some(MoveId::Liver);
+                if is_lethal || Self::rand01() < self.scale_chance(0.45) {
+                    self.queued_follow_up = Some(MoveId::Gazelle);
+                }
+                return inp;
+            }
+
+            let r = Self::rand01();
+            if r < 0.50 {
+                inp.attack = Some(MoveId::Jab);
+                if is_lethal || Self::rand01() < self.scale_chance(0.62) {
+                    self.queued_follow_up = Some(MoveId::Liver);
+                }
+                return inp;
+            } else if dist <= liver.range && r < 0.80 && me.stamina >= liver.stamina_cost {
+                inp.attack = Some(MoveId::Liver);
+                if is_lethal || Self::rand01() < self.scale_chance(0.55) {
+                    self.queued_follow_up = Some(MoveId::Gazelle);
+                }
+                return inp;
+            } else if dist <= gazelle.range && me.stamina >= gazelle.stamina_cost {
+                inp.attack = Some(MoveId::Gazelle);
+                return inp;
+            }
+        }
+
+        // Slightly outside jab range: Gazelle Punch lunge or step forward aggressively!
+        if dist <= gazelle.range && me.stamina >= gazelle.stamina_cost && Self::rand01() < self.scale_chance(0.38) {
+            inp.attack = Some(MoveId::Gazelle);
+            return inp;
+        }
+
+        self.desired_move_x = dir_to_p;
+        inp.move_x = self.desired_move_x;
+        inp
+    }
+}

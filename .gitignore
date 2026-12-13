@@ -1,0 +1,16 @@
+# Rust build artifacts
+target/
+**/target/
+Cargo.lock
+**/Cargo.lock
+
+# Local packaged builds, WebView2 cache & personal save data
+/dist/
+/dist_native/
+/release_stage/
+HajimeNoIppo.exe.WebView2/
+*.zip
+*.exe
+replays/
+settings.json
+*.log

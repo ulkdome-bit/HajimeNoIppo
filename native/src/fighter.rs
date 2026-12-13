@@ -1,0 +1,1073 @@
+use crate::data::{
+    get_move, FighterConfig, FighterId, HitType, MoveHeight, MoveId, FPS, FRAME, RING_FLOOR_Y,
+    RING_LEFT, RING_RIGHT,
+};
+use serde::Serialize;
+
+const COMBO_SCALING: [f32; 6] = [1.0, 0.88, 0.76, 0.65, 0.55, 0.48];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FighterState {
+    Idle,
+    Walk,
+    Guard,
+    Blockstun,
+    Weave,
+    Attack,
+    Hitstun,
+    Down,
+    Victory,
+}
+
+impl FighterState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FighterState::Idle => "idle",
+            FighterState::Walk => "walk",
+            FighterState::Guard => "guard",
+            FighterState::Blockstun => "blockstun",
+            FighterState::Weave => "weave",
+            FighterState::Attack => "attack",
+            FighterState::Hitstun => "hitstun",
+            FighterState::Down => "down",
+            FighterState::Victory => "victory",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MovePhase {
+    None,
+    Startup,
+    Active,
+    Recovery,
+}
+
+impl MovePhase {
+    pub fn as_str(self) -> Option<&'static str> {
+        match self {
+            MovePhase::None => None,
+            MovePhase::Startup => Some("startup"),
+            MovePhase::Active => Some("active"),
+            MovePhase::Recovery => Some("recovery"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectResult {
+    None,
+    Hit,
+    Block,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FighterInput {
+    pub move_x: i8,
+    pub down: bool,
+    pub guard: bool,
+    pub weave: bool,
+    pub attack: Option<MoveId>,
+    pub dempsey: bool,
+}
+
+impl FighterInput {
+    /// Pack a full frame's combat input into 2 bytes (u16) for UDP Rollback Netcode!
+    /// Bits 0..=1: move_x (0=none, 1=left, 2=right)
+    /// Bit 2: down (Body Guard / Down normals)
+    /// Bit 3: guard
+    /// Bit 4: weave
+    /// Bits 5..=7: attack slot (0=None, 1=Light, 2=LowLight, 3=Med, 4=Heavy, 5=Clinch)
+    /// Bit 8: super (dempsey)
+    /// Bit 9: mash (knockdown recovery)
+    pub fn to_net_bits(&self, fid: FighterId, mash: bool) -> u16 {
+        let mut b: u16 = 0;
+        if self.move_x < 0 {
+            b |= 1;
+        } else if self.move_x > 0 {
+            b |= 2;
+        }
+        if self.down {
+            b |= 1 << 2;
+        }
+        if self.guard {
+            b |= 1 << 3;
+        }
+        if self.weave {
+            b |= 1 << 4;
+        }
+        let atk_code: u16 = match self.attack {
+            None => 0,
+            Some(m) if m == fid.light_move() => 1,
+            Some(m) if m == fid.low_light_move() => 2,
+            Some(m) if m == fid.med_move() => 3,
+            Some(m) if m == fid.heavy_move() => 4,
+            Some(MoveId::Clinch) => 5,
+            Some(_) => 1,
+        };
+        b |= (atk_code & 0x7) << 5;
+        if self.dempsey {
+            b |= 1 << 8;
+        }
+        if mash {
+            b |= 1 << 9;
+        }
+        b
+    }
+
+    pub fn from_net_bits(bits: u16, fid: FighterId) -> (Self, bool) {
+        let move_x = match bits & 0x3 {
+            1 => -1,
+            2 => 1,
+            _ => 0,
+        };
+        let down = (bits & (1 << 2)) != 0;
+        let guard = (bits & (1 << 3)) != 0;
+        let weave = (bits & (1 << 4)) != 0;
+        let attack = match (bits >> 5) & 0x7 {
+            1 => Some(fid.light_move()),
+            2 => Some(fid.low_light_move()),
+            3 => Some(fid.med_move()),
+            4 => Some(fid.heavy_move()),
+            5 => Some(MoveId::Clinch),
+            _ => None,
+        };
+        let dempsey = (bits & (1 << 8)) != 0;
+        let mash = (bits & (1 << 9)) != 0;
+        (
+            Self {
+                move_x,
+                down,
+                guard,
+                weave,
+                attack,
+                dempsey,
+            },
+            mash,
+        )
+    }
+
+    /// Strip one-shot edge triggers (attack/weave/super) for safer rollback prediction
+    pub fn hold_only_bits(bits: u16) -> u16 {
+        bits & 0x000F // keep move_x, down, guard only
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct MatchStats {
+    pub landed: u32,
+    pub thrown: u32,
+    pub counters: u32,
+    pub punishes: u32,
+    pub weaves: u32,
+    pub max_combo: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameTickTag {
+    Idle,
+    Startup,
+    Active,
+    Recovery,
+    Hitstun,
+    Blockstun,
+    Weave,
+}
+
+/// Outbound events emitted during a fighter tick so the game controller can trigger audio/FX/logs
+#[derive(Debug, Clone)]
+pub enum CombatEvent {
+    Whoosh { fast: bool },
+    Weave,
+    JetEngine,
+    CutIn { fighter: FighterConfig, title: &'static str, duration: f32 },
+    SpeedLines { duration: f32 },
+    Cancel { fighter: &'static str, from: MoveId, to: MoveId },
+    CancelWeave { fighter: &'static str, from: MoveId },
+    WeaveCancel { fighter: &'static str, to: MoveId, slipped: bool },
+    Slip { x: f32, y: f32, defender: &'static str, avoided: MoveId },
+    Block { x: f32, y: f32, dir: f32, attacker: &'static str, is_player_atk: bool, mv: MoveId, chip: i32, adv_f: i32 },
+    GuardCrush { x: f32, y: f32, dir: f32, attacker: &'static str, is_player_atk: bool, mv: MoveId, adv_f: i32 },
+    Armored { x: f32, y: f32, dir: f32, attacker: &'static str, is_player_atk: bool, mv: MoveId, dmg: i32, adv_f: i32 },
+    Hit {
+        x: f32, y: f32, dir: f32, attacker: &'static str, is_player_atk: bool,
+        mv: MoveId, dmg: i32, combo: u32, adv_f: i32,
+        is_counter: bool, is_punish: bool,
+    },
+    Down { fighter_is_player: bool, name: &'static str, knockdowns: u32 },
+    FootStep { x: f32, y: f32, dir: f32, is_back: bool, is_player: bool },
+    Whiff { x: f32, y: f32, dir: f32, is_body: bool },
+}
+
+#[derive(Clone)]
+pub struct Fighter {
+    pub config: FighterConfig,
+    pub is_player: bool,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub facing: f32,
+
+    pub max_hp: f32,
+    pub hp: f32,
+    pub hp_trail: f32,
+    pub hp_trail_delay: f32,
+    pub max_stamina: f32,
+    pub stamina: f32,
+    pub spirit: f32,
+
+    pub state: FighterState,
+    pub state_timer: f32,
+    pub anim_time: f32,
+    pub walk_cycle: f32,
+    pub walk_dir: i8,
+    pub last_step_half: i32,
+
+    pub current_move: Option<MoveId>,
+    pub move_phase: MovePhase,
+    pub move_timer: f32,
+    pub move_hit_applied: bool,
+    pub connect_result: ConnectResult,
+    pub dempsey_hit_timer: f32,
+
+    pub weave_cooldown: f32,
+    pub invuln_timer: f32,
+    pub weave_dir: f32,
+    pub weave_slipped: bool,
+
+    pub combo_taken: u32,
+    pub combo_display: u32,
+    pub combo_display_timer: f32,
+
+    pub knockdowns: u32,
+    pub down_recover_progress: f32,
+    pub flash_timer: f32,
+    pub guard_flash_timer: f32,
+    pub cancel_flash_timer: f32,
+    pub hit_vibrate: f32,
+    pub stamina_regen_delay: f32,
+    pub cut_in_cooldown: f32,
+    pub guard_crushed: bool,
+    pub guard_low: bool,
+
+    pub frame_history: Vec<FrameTickTag>,
+    pub stats: MatchStats,
+}
+
+impl Fighter {
+    pub fn new(config: FighterConfig, start_x: f32, facing: f32, is_player: bool) -> Self {
+        Self {
+            config,
+            is_player,
+            x: start_x,
+            y: RING_FLOOR_Y,
+            vx: 0.0,
+            facing,
+            max_hp: config.max_hp,
+            hp: config.max_hp,
+            hp_trail: config.max_hp,
+            hp_trail_delay: 0.0,
+            max_stamina: config.max_stamina,
+            stamina: config.max_stamina,
+            spirit: 0.0,
+            state: FighterState::Idle,
+            state_timer: 0.0,
+            anim_time: 0.0,
+            walk_cycle: 0.0,
+            walk_dir: 0,
+            last_step_half: 0,
+            current_move: None,
+            move_phase: MovePhase::None,
+            move_timer: 0.0,
+            move_hit_applied: false,
+            connect_result: ConnectResult::None,
+            dempsey_hit_timer: 0.0,
+            weave_cooldown: 0.0,
+            invuln_timer: 0.0,
+            weave_dir: facing,
+            weave_slipped: false,
+            combo_taken: 0,
+            combo_display: 0,
+            combo_display_timer: 0.0,
+            knockdowns: 0,
+            down_recover_progress: 0.0,
+            flash_timer: 0.0,
+            guard_flash_timer: 0.0,
+            cancel_flash_timer: 0.0,
+            hit_vibrate: 0.0,
+            stamina_regen_delay: 0.0,
+            cut_in_cooldown: 0.0,
+            guard_crushed: false,
+            guard_low: false,
+            frame_history: Vec::with_capacity(64),
+            stats: MatchStats::default(),
+        }
+    }
+
+    pub fn reset_for_round(&mut self, start_x: f32, facing: f32) {
+        self.x = start_x;
+        self.y = RING_FLOOR_Y;
+        self.vx = 0.0;
+        self.facing = facing;
+        self.hp = (self.hp + self.max_hp * 0.25).min(self.max_hp);
+        self.hp_trail = self.hp;
+        self.hp_trail_delay = 0.0;
+        self.stamina = self.max_stamina;
+        self.state = FighterState::Idle;
+        self.state_timer = 0.0;
+        self.guard_crushed = false;
+        self.guard_low = false;
+        self.weave_slipped = false;
+        self.current_move = None;
+        self.move_phase = MovePhase::None;
+        self.connect_result = ConnectResult::None;
+        self.invuln_timer = 0.0;
+        self.weave_cooldown = 0.0;
+        self.flash_timer = 0.0;
+        self.combo_taken = 0;
+    }
+
+    pub fn can_act(&self) -> bool {
+        matches!(self.state, FighterState::Idle | FighterState::Walk | FighterState::Guard)
+    }
+
+    pub fn is_guarding(&self) -> bool {
+        matches!(self.state, FighterState::Guard | FighterState::Blockstun)
+    }
+
+    pub fn is_invulnerable(&self) -> bool {
+        self.invuln_timer > 0.0 || self.state == FighterState::Down
+    }
+
+    pub fn can_cancel_into(&self, next: MoveId) -> bool {
+        if self.state != FighterState::Attack || self.connect_result == ConnectResult::None {
+            return false;
+        }
+        let Some(cur) = self.current_move else { return false };
+        let mv = get_move(cur);
+        if !mv.cancels_into.contains(&next) {
+            return false;
+        }
+        if self.connect_result == ConnectResult::Block && !mv.cancel_on_block {
+            return false;
+        }
+        matches!(self.move_phase, MovePhase::Active | MovePhase::Recovery)
+    }
+
+    pub fn can_cancel_weave(&self) -> bool {
+        if self.state != FighterState::Attack || self.connect_result == ConnectResult::None {
+            return false;
+        }
+        let Some(cur) = self.current_move else { return false };
+        let mv = get_move(cur);
+        // Guardrail 1: Heavy / Liver weave-cancels are HIT-ONLY (blocked heavies stay punishable!)
+        if self.connect_result == ConnectResult::Block && mv.hit_type != HitType::Light {
+            return false;
+        }
+        mv.can_cancel_weave && matches!(self.move_phase, MovePhase::Active | MovePhase::Recovery)
+    }
+
+    pub fn can_cancel_from_weave(&self) -> bool {
+        if self.state != FighterState::Weave {
+            return false;
+        }
+        // Weave lasts 15f: cancelable from frame 7+ (<= 9f left),
+        // or frame 4+ (<= 11f left) after a clean SLIP!
+        let max_rem = if self.weave_slipped { 11.0 * FRAME } else { 9.0 * FRAME };
+        self.state_timer <= max_rem
+    }
+
+    pub fn start_weave(&mut self, dir: f32, is_cancel: bool, events: &mut Vec<CombatEvent>) -> bool {
+        // Guardrail 2: Heavy/Liver combo-extension weave-cancels cost 22 stamina (vs 12 normal)
+        let is_heavy_cancel = is_cancel
+            && self
+                .current_move
+                .map(|m| get_move(m).hit_type != HitType::Light)
+                .unwrap_or(false);
+        let cost = if is_heavy_cancel { 22.0 } else { 12.0 };
+        if (!self.can_act() && !is_cancel) || self.weave_cooldown > 0.0 || self.stamina < cost {
+            return false;
+        }
+        self.state = FighterState::Weave;
+        self.state_timer = 15.0 * FRAME;
+        self.invuln_timer = if is_heavy_cancel { 6.0 * FRAME } else { 12.0 * FRAME };
+        self.weave_cooldown = 26.0 * FRAME;
+        self.weave_dir = if dir != 0.0 { dir } else { self.facing };
+        self.weave_slipped = false;
+        self.current_move = None;
+        self.move_phase = MovePhase::None;
+        self.connect_result = ConnectResult::None;
+        self.stamina = (self.stamina - cost).max(0.0);
+        self.stamina_regen_delay = if is_heavy_cancel { 0.45 } else { 0.35 };
+        let is_forward = self.weave_dir * self.facing > 0.0;
+        let burst = if is_heavy_cancel {
+            if is_forward { 610.0 } else { 520.0 }
+        } else if is_forward {
+            560.0
+        } else {
+            500.0
+        };
+        self.vx = self.weave_dir * burst;
+        events.push(CombatEvent::Weave);
+        true
+    }
+
+    pub fn start_move(&mut self, move_id: MoveId, is_cancel: bool, events: &mut Vec<CombatEvent>) -> bool {
+        if !self.can_act() && !is_cancel {
+            return false;
+        }
+        let mv = get_move(move_id);
+
+        if move_id.is_super() {
+            if self.spirit < 100.0 {
+                return false;
+            }
+            self.spirit = 0.0;
+            if move_id.is_barrage() {
+                events.push(CombatEvent::JetEngine);
+            } else {
+                events.push(CombatEvent::Whoosh { fast: false });
+            }
+            events.push(CombatEvent::CutIn { fighter: self.config, title: mv.name, duration: 0.62 });
+            events.push(CombatEvent::SpeedLines { duration: if move_id.is_barrage() { 1.75 } else { 0.85 } });
+        } else {
+            if self.stamina < 5.0 {
+                return false;
+            }
+            self.stamina = (self.stamina - mv.stamina_cost).max(0.0);
+            self.stamina_regen_delay = 0.40;
+            events.push(CombatEvent::Whoosh { fast: matches!(move_id, MoveId::Jab | MoveId::FlickerJab) });
+            if mv.cut_in && self.cut_in_cooldown <= 0.0 {
+                self.cut_in_cooldown = 6.0;
+                events.push(CombatEvent::CutIn { fighter: self.config, title: mv.name, duration: 0.46 });
+            }
+        }
+
+        self.state = FighterState::Attack;
+        self.current_move = Some(move_id);
+        self.move_phase = MovePhase::Startup;
+        self.move_timer = mv.startup();
+        self.move_hit_applied = false;
+        self.connect_result = ConnectResult::None;
+        self.dempsey_hit_timer = 0.0;
+        if !move_id.is_barrage() {
+            self.stats.thrown += 1;
+        }
+        true
+    }
+
+    pub fn clamp_to_ring(&mut self) {
+        self.x = self.x.clamp(RING_LEFT, RING_RIGHT);
+    }
+
+    fn record_frame_tick(&mut self) {
+        let tag = match self.state {
+            FighterState::Attack => match self.move_phase {
+                MovePhase::Startup => FrameTickTag::Startup,
+                MovePhase::Active => FrameTickTag::Active,
+                _ => FrameTickTag::Recovery,
+            },
+            FighterState::Hitstun => FrameTickTag::Hitstun,
+            FighterState::Blockstun => FrameTickTag::Blockstun,
+            FighterState::Weave => FrameTickTag::Weave,
+            _ => FrameTickTag::Idle,
+        };
+        self.frame_history.push(tag);
+        if self.frame_history.len() > 48 {
+            self.frame_history.remove(0);
+        }
+    }
+
+    pub fn tick_timers(&mut self, dt: f32, opp_x: f32) {
+        self.anim_time += dt;
+        self.weave_cooldown = (self.weave_cooldown - dt).max(0.0);
+        self.invuln_timer = (self.invuln_timer - dt).max(0.0);
+        self.flash_timer = (self.flash_timer - dt).max(0.0);
+        self.guard_flash_timer = (self.guard_flash_timer - dt).max(0.0);
+        self.cancel_flash_timer = (self.cancel_flash_timer - dt).max(0.0);
+        self.stamina_regen_delay = (self.stamina_regen_delay - dt).max(0.0);
+        self.cut_in_cooldown = (self.cut_in_cooldown - dt).max(0.0);
+        self.hit_vibrate = (self.hit_vibrate - dt * 28.0).max(0.0);
+
+        if self.hp_trail_delay > 0.0 {
+            self.hp_trail_delay = (self.hp_trail_delay - dt).max(0.0);
+        } else if self.hp_trail > self.hp {
+            self.hp_trail = (self.hp_trail - self.max_hp * 0.72 * dt).max(self.hp);
+        } else {
+            self.hp_trail = self.hp;
+        }
+
+        if self.combo_display_timer > 0.0 {
+            self.combo_display_timer = (self.combo_display_timer - dt).max(0.0);
+            if self.combo_display_timer == 0.0 {
+                self.combo_display = 0;
+            }
+        }
+
+        if !matches!(
+            self.state,
+            FighterState::Down | FighterState::Hitstun | FighterState::Blockstun | FighterState::Weave
+        ) {
+            self.facing = if opp_x >= self.x { 1.0 } else { -1.0 };
+        }
+
+        if self.stamina_regen_delay <= 0.0
+            && !matches!(self.state, FighterState::Attack | FighterState::Down)
+        {
+            let rate = if self.is_guarding() { 11.0 } else { 26.0 };
+            self.stamina = (self.stamina + rate * dt).min(self.max_stamina);
+        }
+
+        self.record_frame_tick();
+    }
+}
+
+pub fn apply_pushback(defender: &mut Fighter, attacker: &mut Fighter, amount: f32) {
+    let at_left = defender.x <= RING_LEFT + 8.0 && attacker.facing < 0.0;
+    let at_right = defender.x >= RING_RIGHT - 8.0 && attacker.facing > 0.0;
+    if at_left || at_right {
+        attacker.vx = -attacker.facing * amount * 0.9;
+        defender.vx = 0.0;
+    } else {
+        defender.vx = attacker.facing * amount;
+    }
+}
+
+pub fn resolve_body_collision(a: &mut Fighter, b: &mut Fighter) {
+    if a.state == FighterState::Down || b.state == FighterState::Down {
+        return;
+    }
+    let min_sep = 70.0;
+    let diff = a.x - b.x;
+    let abs_diff = diff.abs();
+    if abs_diff < min_sep {
+        let push = (min_sep - abs_diff) * 0.5;
+        let dir = if diff >= 0.0 { 1.0 } else { -1.0 };
+        a.x += dir * push;
+        b.x -= dir * push;
+    }
+    a.clamp_to_ring();
+    b.clamp_to_ring();
+}
+
+pub fn step_fighter(
+    f: &mut Fighter,
+    opp: &mut Fighter,
+    dt: f32,
+    input: Option<FighterInput>,
+    consumed: &mut (bool, bool, bool), // (attack, weave, dempsey)
+    events: &mut Vec<CombatEvent>,
+) {
+    f.tick_timers(dt, opp.x);
+
+    match f.state {
+        FighterState::Down => {
+            f.vx *= 0.05_f32.powf(dt);
+            f.x += f.vx * dt;
+            f.clamp_to_ring();
+            return;
+        }
+        FighterState::Victory => {
+            f.vx = 0.0;
+            return;
+        }
+        FighterState::Hitstun => {
+            f.state_timer -= dt;
+            f.vx *= 0.02_f32.powf(dt);
+            f.x += f.vx * dt;
+            f.clamp_to_ring();
+            if f.state_timer <= 0.0 {
+                f.state = FighterState::Idle;
+                f.combo_taken = 0;
+                f.guard_crushed = false;
+                f.vx = 0.0;
+            }
+            return;
+        }
+        FighterState::Blockstun => {
+            f.state_timer -= dt;
+            f.vx *= 0.03_f32.powf(dt);
+            f.x += f.vx * dt;
+            f.clamp_to_ring();
+            if f.state_timer <= 0.0 {
+                if let Some(i) = input {
+                    if i.guard {
+                        f.state = FighterState::Guard;
+                        f.guard_low = i.down;
+                    } else {
+                        f.state = FighterState::Idle;
+                        f.guard_low = false;
+                    }
+                } else {
+                    f.state = FighterState::Idle;
+                    f.guard_low = false;
+                }
+                f.vx = 0.0;
+            }
+            return;
+        }
+        FighterState::Weave => {
+            if f.can_cancel_from_weave() {
+                if let Some(inp) = input {
+                    let super_mv = f.config.id.super_move();
+                    let cancel_mv = if inp.dempsey && f.spirit >= 100.0 {
+                        Some((super_mv, true))
+                    } else {
+                        inp.attack.map(|a| (a, false))
+                    };
+                    if let Some((next_mv, is_dempsey)) = cancel_mv {
+                        let slipped = f.weave_slipped;
+                        let forward_weave = f.weave_dir * f.facing > 0.0;
+                        let saved_vx = f.vx;
+                        if f.start_move(next_mv, true, events) {
+                            // Drop invulnerability immediately so you can't throw invincible punches
+                            f.invuln_timer = 0.0;
+                            f.weave_slipped = false;
+                            // Carry forward step-in momentum; kill momentum on back-weave cancel
+                            f.vx = if forward_weave { saved_vx * 0.45 } else { 0.0 };
+                            f.cancel_flash_timer = if slipped { 0.18 } else { 0.13 };
+                            if is_dempsey {
+                                consumed.2 = true;
+                            } else {
+                                consumed.0 = true;
+                            }
+                            events.push(CombatEvent::WeaveCancel {
+                                fighter: f.config.short_name,
+                                to: next_mv,
+                                slipped,
+                            });
+                            return;
+                        }
+                    }
+                }
+            }
+
+            f.state_timer -= dt;
+            f.vx *= 0.14_f32.powf(dt);
+            f.x += f.vx * dt;
+            f.clamp_to_ring();
+            if f.state_timer <= 0.0 {
+                f.state = FighterState::Idle;
+                f.weave_slipped = false;
+                f.vx = 0.0;
+            }
+            return;
+        }
+        FighterState::Attack => {
+            if let Some(inp) = input {
+                let super_mv = f.config.id.super_move();
+                if inp.dempsey && f.spirit >= 100.0 && f.can_cancel_into(super_mv) {
+                    let from = f.current_move.unwrap();
+                    if f.start_move(super_mv, true, events) {
+                        f.cancel_flash_timer = 0.16;
+                        consumed.2 = true;
+                        events.push(CombatEvent::Cancel { fighter: f.config.short_name, from, to: super_mv });
+                        return;
+                    }
+                }
+                if let Some(next_atk) = inp.attack {
+                    if f.can_cancel_into(next_atk) {
+                        let from = f.current_move.unwrap();
+                        if f.start_move(next_atk, true, events) {
+                            f.cancel_flash_timer = 0.14;
+                            consumed.0 = true;
+                            events.push(CombatEvent::Cancel { fighter: f.config.short_name, from, to: next_atk });
+                            return;
+                        }
+                    }
+                }
+                if inp.weave && f.can_cancel_weave() {
+                    let from = f.current_move.unwrap();
+                    let wdir = if inp.move_x != 0 { inp.move_x as f32 } else { f.facing };
+                    if f.start_weave(wdir, true, events) {
+                        f.cancel_flash_timer = 0.12;
+                        consumed.1 = true;
+                        events.push(CombatEvent::CancelWeave { fighter: f.config.short_name, from });
+                        return;
+                    }
+                }
+            }
+
+            let cur_id = f.current_move.unwrap();
+            let mv = get_move(cur_id);
+            f.move_timer -= dt;
+
+            match f.move_phase {
+                MovePhase::Startup => {
+                    f.vx *= 0.05_f32.powf(dt);
+                    if f.move_timer <= 0.0 {
+                        f.move_phase = MovePhase::Active;
+                        f.move_timer = mv.active();
+                        f.vx = f.facing * mv.lunge * 6.0;
+                    }
+                }
+                MovePhase::Active => {
+                    if cur_id.is_barrage() {
+                        let dist = (opp.x - f.x).abs();
+                        let min_keep = if cur_id == MoveId::ReaperBarrage { 115.0 } else { 78.0 };
+                        let adv_spd = if cur_id == MoveId::ReaperBarrage { 165.0 } else { 230.0 };
+                        f.vx = if dist > min_keep { f.facing * adv_spd } else { f.facing * 45.0 };
+                        f.dempsey_hit_timer -= dt;
+                        if f.dempsey_hit_timer <= 0.0 {
+                            f.dempsey_hit_timer = if cur_id == MoveId::ReaperBarrage { 0.17 } else { 0.21 };
+                            f.stats.thrown += 1;
+                            events.push(CombatEvent::Whoosh { fast: true });
+                            try_apply_hit(f, opp, cur_id, events);
+                        }
+                    } else {
+                        f.vx *= 0.04_f32.powf(dt);
+                        if !f.move_hit_applied && try_apply_hit(f, opp, cur_id, events) {
+                            f.move_hit_applied = true;
+                        }
+                    }
+
+                    if f.move_timer <= 0.0 {
+                        if !cur_id.is_barrage() && !f.move_hit_applied {
+                            events.push(CombatEvent::Whiff {
+                                x: f.x + f.facing * (mv.range - 26.0).max(40.0),
+                                y: f.y - if mv.is_body { 105.0 } else { 148.0 },
+                                dir: f.facing,
+                                is_body: mv.is_body,
+                            });
+                        }
+                        f.move_phase = MovePhase::Recovery;
+                        f.move_timer = mv.recovery();
+                    }
+                }
+                MovePhase::Recovery => {
+                    f.vx *= 0.04_f32.powf(dt);
+                    if f.move_timer <= 0.0 {
+                        f.state = FighterState::Idle;
+                        f.current_move = None;
+                        f.move_phase = MovePhase::None;
+                        f.connect_result = ConnectResult::None;
+                        f.vx = 0.0;
+                    }
+                }
+                MovePhase::None => {}
+            }
+
+            f.x += f.vx * dt;
+            resolve_body_collision(f, opp);
+            return;
+        }
+        FighterState::Idle | FighterState::Walk | FighterState::Guard => {}
+    }
+
+    // Controllable states
+    if let Some(inp) = input {
+        let super_mv = f.config.id.super_move();
+        if inp.dempsey && f.spirit >= 100.0 && f.start_move(super_mv, false, events) {
+            consumed.2 = true;
+            return;
+        }
+        if inp.weave {
+            let wdir = if inp.move_x != 0 { inp.move_x as f32 } else { f.facing };
+            if f.start_weave(wdir, false, events) {
+                consumed.1 = true;
+                return;
+            }
+        }
+        if let Some(atk) = inp.attack {
+            if f.start_move(atk, false, events) {
+                consumed.0 = true;
+                return;
+            }
+        }
+        if inp.guard {
+            f.state = FighterState::Guard;
+            f.guard_low = inp.down;
+            f.vx *= 0.001_f32.powf(dt);
+        } else if inp.move_x != 0 {
+            f.guard_low = false;
+            f.state = FighterState::Walk;
+            let is_forward = (inp.move_x as f32) == f.facing;
+            f.walk_dir = if is_forward { 1 } else { -1 };
+            let factor = if is_forward { 1.0 } else { 0.78 };
+            let target_vx = (inp.move_x as f32) * f.config.speed * factor;
+            let blend = 1.0 - (-26.0 * dt).exp();
+            f.vx += (target_vx - f.vx) * blend;
+
+            let cycle_speed = if is_forward { 11.5 } else { 10.2 };
+            f.walk_cycle += dt * cycle_speed;
+            let half = (f.walk_cycle / std::f32::consts::PI).floor() as i32;
+            if half != f.last_step_half {
+                f.last_step_half = half;
+                let foot_off = if half % 2 == 0 { 22.0 } else { -22.0 } * f.facing;
+                events.push(CombatEvent::FootStep {
+                    x: f.x + foot_off,
+                    y: f.y + 4.0,
+                    dir: -(inp.move_x as f32),
+                    is_back: !is_forward,
+                    is_player: f.is_player,
+                });
+            }
+        } else {
+            f.state = FighterState::Idle;
+            f.guard_low = false;
+            f.walk_dir = 0;
+            f.vx *= 0.0005_f32.powf(dt);
+            if f.vx.abs() < 4.0 {
+                f.vx = 0.0;
+            }
+        }
+    }
+
+    f.x += f.vx * dt;
+    resolve_body_collision(f, opp);
+}
+
+/// Extended limb/stance hurtbox during active & recovery frames so long-range
+/// pokes (especially Mashiba's Flicker Jab & Chopping Right) can be cleanly counter-hit / whiff-punished.
+pub fn hurtbox_extension(defender: &Fighter) -> f32 {
+    if defender.state == FighterState::Attack
+        && matches!(defender.move_phase, MovePhase::Active | MovePhase::Recovery)
+    {
+        match defender.current_move {
+            Some(MoveId::FlickerJab) => 28.0,
+            Some(MoveId::LowFlicker | MoveId::ReaperBarrage) => 24.0,
+            Some(MoveId::ChoppingRight) => 22.0,
+            Some(MoveId::RedLightning) => 18.0,
+            Some(MoveId::JoltCounter | MoveId::Gazelle | MoveId::Smash | MoveId::TigerSmash) => 16.0,
+            Some(MoveId::WhipUpper) => 14.0,
+            _ => 10.0,
+        }
+    } else {
+        0.0
+    }
+}
+
+fn try_apply_hit(
+    attacker: &mut Fighter,
+    defender: &mut Fighter,
+    move_id: MoveId,
+    events: &mut Vec<CombatEvent>,
+) -> bool {
+    if defender.state == FighterState::Down {
+        return false;
+    }
+    let mv = get_move(move_id);
+    let dx = (defender.x - attacker.x) * attacker.facing;
+    let effective_range = mv.range + hurtbox_extension(defender);
+    if dx < -10.0 || dx > effective_range {
+        return false;
+    }
+
+    // Invulnerable weave slip!
+    if defender.is_invulnerable() {
+        if defender.state == FighterState::Weave {
+            defender.weave_slipped = true;
+            defender.spirit = (defender.spirit + 15.0).min(100.0);
+            defender.stats.weaves += 1;
+            events.push(CombatEvent::Slip {
+                x: defender.x,
+                y: defender.y - 180.0,
+                defender: defender.config.short_name,
+                avoided: move_id,
+            });
+        }
+        return true;
+    }
+
+    // Check Smash light-armor BEFORE counter flag!
+    let def_move = defender.current_move.map(get_move);
+    let armored_through = def_move
+        .map(|dm| dm.light_armor)
+        .unwrap_or(false)
+        && defender.state == FighterState::Attack
+        && defender.move_phase == MovePhase::Startup
+        && mv.hit_type == HitType::Light;
+
+    let is_counter = !armored_through
+        && defender.state == FighterState::Attack
+        && matches!(defender.move_phase, MovePhase::Startup | MovePhase::Active)
+        && !defender.current_move.map(|m| m.is_barrage()).unwrap_or(false);
+
+    let is_punish = !armored_through
+        && defender.state == FighterState::Attack
+        && defender.move_phase == MovePhase::Recovery
+        && !defender.current_move.map(|m| m.is_barrage()).unwrap_or(false);
+
+    // High Guard vs. Body Guard vs. Unblockable Clinch/Super mixup check!
+    let is_blocked = if !defender.is_guarding() || move_id.is_super() {
+        false
+    } else {
+        match mv.height {
+            MoveHeight::Mid => true,
+            MoveHeight::Body => defender.guard_low,      // Beats High Guard!
+            MoveHeight::Overhead => !defender.guard_low, // Beats Body Guard!
+            MoveHeight::Clinch => false,                 // Beats BOTH Guards!
+        }
+    };
+    let peeled_guard = mv.height == MoveHeight::Clinch && defender.is_guarding();
+    let low_stamina_pen = if attacker.stamina <= 0.0 { 0.65 } else { 1.0 };
+
+    let atk_rem_f = ((if attacker.move_phase == MovePhase::Active {
+        attacker.move_timer + mv.recovery()
+    } else {
+        attacker.move_timer
+    }) * FPS)
+        .round() as i32;
+
+    if is_blocked {
+        attacker.connect_result = ConnectResult::Block;
+        let chip = (mv.guard_damage * 0.35 * low_stamina_pen).round().max(1.0);
+        defender.hp = (defender.hp - chip).max(1.0);
+        defender.hp_trail_delay = defender.hp_trail_delay.max(0.25);
+        defender.stamina = (defender.stamina - mv.guard_damage * 1.05).max(0.0);
+        defender.guard_flash_timer = 0.14;
+        defender.hit_vibrate = 3.5;
+
+        if defender.stamina <= 0.0 {
+            attacker.connect_result = ConnectResult::Hit;
+            defender.stamina = (defender.max_stamina * 0.35).round();
+            defender.state = FighterState::Hitstun;
+            defender.guard_crushed = true;
+            defender.state_timer = 30.0 * FRAME;
+            apply_pushback(defender, attacker, mv.knockback * 2.1);
+            defender.flash_timer = 0.22;
+            defender.hit_vibrate = 7.0;
+            attacker.spirit = (attacker.spirit + 16.0).min(100.0);
+            events.push(CombatEvent::GuardCrush {
+                x: defender.x - defender.facing * 18.0,
+                y: defender.y - 135.0,
+                dir: attacker.facing,
+                attacker: attacker.config.short_name,
+                is_player_atk: attacker.is_player,
+                mv: move_id,
+                adv_f: 30 - atk_rem_f,
+            });
+            return true;
+        }
+
+        defender.state = FighterState::Blockstun;
+        defender.state_timer = mv.blockstun();
+        apply_pushback(defender, attacker, mv.knockback * 2.5);
+        defender.spirit = (defender.spirit + 6.0).min(100.0);
+        attacker.spirit = (attacker.spirit + 3.0).min(100.0);
+        events.push(CombatEvent::Block {
+            x: defender.x - defender.facing * 22.0,
+            y: defender.y - 135.0,
+            dir: attacker.facing,
+            attacker: attacker.config.short_name,
+            is_player_atk: attacker.is_player,
+            mv: move_id,
+            chip: chip as i32,
+            adv_f: mv.blockstun_f - atk_rem_f,
+        });
+        return true;
+    }
+
+    // Clean Hit / Counter / Punish / Armored
+    attacker.connect_result = ConnectResult::Hit;
+    if defender.state == FighterState::Hitstun {
+        defender.combo_taken += 1;
+    } else {
+        defender.combo_taken = 1;
+    }
+    if defender.combo_taken >= 2 {
+        attacker.combo_display = defender.combo_taken;
+        attacker.combo_display_timer = 1.4;
+        attacker.stats.max_combo = attacker.stats.max_combo.max(defender.combo_taken);
+    }
+
+    let scale_idx = ((defender.combo_taken as usize).saturating_sub(1)).min(COMBO_SCALING.len() - 1);
+    let mut dmg = mv.damage * low_stamina_pen * COMBO_SCALING[scale_idx];
+    let mut bonus_hitstun_f = 0;
+
+    if armored_through {
+        dmg = (dmg * 0.6).round().max(1.0);
+    } else if is_counter {
+        let mult = if mv.hit_type == HitType::Counter { 1.65 } else { 1.5 };
+        dmg = (dmg * mult).round();
+        bonus_hitstun_f = if mv.hit_type == HitType::Counter { 8 } else { 6 };
+        attacker.stats.counters += 1;
+    } else if is_punish {
+        dmg = (dmg * 1.25).round();
+        bonus_hitstun_f = 4;
+        attacker.stats.punishes += 1;
+    } else {
+        dmg = dmg.round().max(1.0);
+    }
+
+    defender.hp = (defender.hp - dmg).max(0.0);
+    defender.hp_trail_delay = 0.42;
+    defender.hit_vibrate = if armored_through {
+        2.5
+    } else if is_counter {
+        7.5
+    } else if mv.hit_type == HitType::Heavy {
+        5.5
+    } else {
+        3.0
+    };
+    attacker.stats.landed += 1;
+    attacker.spirit = (attacker.spirit
+        + mv.spirit_gain
+        + if is_counter { 12.0 } else if is_punish { 8.0 } else { 0.0 })
+    .min(100.0);
+    defender.spirit = (defender.spirit + 6.0).min(100.0);
+    defender.flash_timer = if armored_through { 0.08 } else if is_counter { 0.20 } else { 0.12 };
+
+    if !armored_through {
+        apply_pushback(defender, attacker, mv.knockback * if is_counter { 4.8 } else { 3.4 });
+    }
+
+    let total_hitstun_f = mv.hitstun_f + bonus_hitstun_f + if peeled_guard { 6 } else { 0 };
+    if !armored_through && !defender.current_move.map(|m| m.is_barrage()).unwrap_or(false) {
+        defender.state = FighterState::Hitstun;
+        defender.state_timer = total_hitstun_f as f32 * FRAME;
+        defender.current_move = None;
+        defender.move_phase = MovePhase::None;
+        defender.connect_result = ConnectResult::None;
+    }
+
+    let adv_f = if armored_through { -atk_rem_f } else { total_hitstun_f - atk_rem_f };
+    let hit_x = defender.x - defender.facing * 14.0;
+    let hit_y = if mv.is_body { defender.y - 102.0 } else { defender.y - 152.0 };
+
+    if armored_through {
+        events.push(CombatEvent::Armored {
+            x: hit_x,
+            y: hit_y,
+            dir: attacker.facing,
+            attacker: attacker.config.short_name,
+            is_player_atk: attacker.is_player,
+            mv: move_id,
+            dmg: dmg as i32,
+            adv_f,
+        });
+    } else {
+        events.push(CombatEvent::Hit {
+            x: hit_x,
+            y: hit_y,
+            dir: attacker.facing,
+            attacker: attacker.config.short_name,
+            is_player_atk: attacker.is_player,
+            mv: move_id,
+            dmg: dmg as i32,
+            combo: defender.combo_taken,
+            adv_f,
+            is_counter,
+            is_punish,
+        });
+    }
+
+    if defender.hp <= 0.0 {
+        defender.state = FighterState::Down;
+        defender.knockdowns += 1;
+        defender.current_move = None;
+        defender.move_phase = MovePhase::None;
+        defender.connect_result = ConnectResult::None;
+        defender.combo_taken = 0;
+        defender.vx = attacker.facing * 260.0;
+        defender.down_recover_progress = 0.0;
+        events.push(CombatEvent::Down {
+            fighter_is_player: defender.is_player,
+            name: defender.config.short_name,
+            knockdowns: defender.knockdowns,
+        });
+    }
+
+    true
+}

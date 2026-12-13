@@ -1,0 +1,15 @@
+[package]
+name = "hajime-no-ippo-native"
+version = "1.0.0"
+edition = "2021"
+
+[[bin]]
+name = "HajimeNoIppo"
+path = "src/main.rs"
+
+[dependencies]
+macroquad = "0.4"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rodio = { version = "0.19", default-features = false }
