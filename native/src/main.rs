@@ -1143,12 +1143,14 @@ impl GameApp {
         self.ai = RivalAI::new(opp_cfg.id, opp_cfg.ai_profile.unwrap(), ai_diff);
         self.input_history.clear();
         if self.training_mode {
-            self.show_frame_data = true;
+            self.show_frame_data = !self.tutorial_mode && !self.trial_mode;
             self.player.spirit = if self.training_auto_spirit { 100.0 } else { 0.0 };
             self.training_idle_timer = 0.0;
             self.training_combo_dmg = 0;
             self.training_combo_hits = 0;
             self.dummy_was_hit = false;
+        } else {
+            self.show_frame_data = false;
         }
 
         self.round = 1;
@@ -1234,14 +1236,9 @@ impl GameApp {
         self.opponent = Fighter::new(opp_cfg, if self.training_mode { 710.0 } else { 760.0 }, -1.0, false);
         self.ai = RivalAI::new(opp_cfg.id, opp_cfg.ai_profile.unwrap(), ai_diff);
         self.input_history.clear();
-        if self.training_mode {
-            self.show_frame_data = true;
-            self.player.spirit = if self.training_auto_spirit { 100.0 } else { 0.0 };
-            self.training_idle_timer = 0.0;
-            self.training_combo_dmg = 0;
-            self.training_combo_hits = 0;
-            self.dummy_was_hit = false;
-        }
+        self.show_frame_data = false;
+        self.tutorial_mode = false;
+        self.trial_mode = false;
 
         self.round = 1;
         self.round_timer = 45.0;
@@ -2181,7 +2178,7 @@ impl GameApp {
             let next = !self.input.settings.fullscreen;
             self.input.set_fullscreen_mode(next);
         }
-        if is_key_pressed(KeyCode::F) {
+        if self.screen == Screen::Fighting && is_key_pressed(KeyCode::F) {
             self.show_frame_data = !self.show_frame_data;
         }
 
@@ -2998,6 +2995,9 @@ impl GameApp {
                             }
                             6 => {
                                 self.training_mode = false;
+                                self.tutorial_mode = false;
+                                self.trial_mode = false;
+                                self.show_frame_data = false;
                                 self.net_session = None;
                                 self.screen = Screen::Title;
                                 self.menu_idx = 0;
