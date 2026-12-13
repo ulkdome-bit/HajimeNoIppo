@@ -32,6 +32,8 @@ pub struct RivalAI {
     queued_weave: bool,
     post_weave_punish: bool,
     planned_feint: bool,
+    planned_super_weave: bool,
+    reacted_to_super_weave: bool,
     in_spirit_step_combo: bool,
     spirit_step_used: bool,
 
@@ -59,6 +61,8 @@ impl RivalAI {
             queued_weave: false,
             post_weave_punish: false,
             planned_feint: false,
+            planned_super_weave: false,
+            reacted_to_super_weave: false,
             in_spirit_step_combo: false,
             spirit_step_used: false,
             last_player_move: None,
@@ -167,6 +171,8 @@ impl RivalAI {
             self.burst_count = 0;
             self.post_weave_punish = false;
             self.planned_feint = false;
+            self.planned_super_weave = false;
+            self.reacted_to_super_weave = false;
             self.in_spirit_step_combo = false;
             self.spirit_step_used = false;
             self.guard_timer = 0.0;
@@ -200,6 +206,31 @@ impl RivalAI {
             }
         } else if me.state != FighterState::Attack {
             self.planned_feint = false;
+        }
+
+        if !(player.state == FighterState::Weave && player.weave_is_pivot) {
+            self.reacted_to_super_weave = false;
+        }
+        if me.state != FighterState::Weave {
+            self.planned_super_weave = false;
+        }
+
+        // 0a. Chain forward weave into SUPER WEAVE to escape the corner & swap sides!
+        if me.state == FighterState::Weave
+            && !me.weave_is_pivot
+            && me.weave_elapsed >= 0.105
+            && me.stamina >= 20.0
+            && (me.weave_dir * (dir_to_p as f32) > 0.0)
+        {
+            if self.planned_super_weave {
+                self.planned_super_weave = false;
+                inp.weave = true;
+                return inp;
+            }
+            if near_wall && dist <= 165.0 && Self::rand01() < if self.is_hard { 0.45 } else { 0.18 } {
+                inp.weave = true;
+                return inp;
+            }
         }
 
         // 0b. Immediate follow-up out of Spirit Step weave-cancel!
@@ -325,6 +356,9 @@ impl RivalAI {
                         (FighterId::Mashiba, MoveId::FlickerJab) if me.flicker_chain < 2 => Some(MoveId::LowFlicker),
                         (FighterId::Mashiba, MoveId::LowFlicker) if me.flicker_chain < 3 => Some(MoveId::FlickerJab),
                         (FighterId::Mashiba, MoveId::FlickerJab) => Some(MoveId::ChoppingRight),
+                        (_, MoveId::Jab) if player.combo_taken <= 1 && Self::rand01() < 0.28 => {
+                            Some(MoveId::BodyJab)
+                        }
                         (_, MoveId::Jab | MoveId::BodyJab) => Some(med_mv),
                         (_, m) if m == med_mv => Some(hvy_mv),
                         _ => None,
@@ -358,8 +392,8 @@ impl RivalAI {
             }
         }
 
-        // 1b. Guard Crush Capitalize! Never let a shattered guard go unpunished.
-        if player.guard_crushed && player.state == FighterState::Hitstun {
+        // 1b. Guard Crush & Dizzy Stun Capitalize! Never let a shattered guard or 3s stun go unpunished.
+        if (player.guard_crushed || player.dizzy_stunned) && player.state == FighterState::Hitstun {
             self.guard_timer = 0.0;
             self.retreat_timer = 0.0;
             self.think_timer = 0.0;
@@ -424,6 +458,44 @@ impl RivalAI {
                 inp.move_x = dir_to_p;
                 return inp;
             }
+        }
+
+        // 1c. React to Player's Super Weave with Grab (Clinch) Giga-AOE Counter-Throw!
+        if player.state == FighterState::Weave
+            && player.weave_is_pivot
+            && dist <= 220.0
+            && me.can_act()
+            && !self.reacted_to_super_weave
+        {
+            let sw_total = (player.config.weave_dur_f * 1.5).max(22.0) * (1.0 / FPS);
+            if player.state_timer <= sw_total - 0.065 {
+                self.reacted_to_super_weave = true;
+                if me.stamina >= 12.0 && Self::rand01() < if self.is_hard { 0.62 } else { 0.28 } {
+                    self.guard_timer = 0.0;
+                    self.retreat_timer = 0.0;
+                    inp.attack = Some(MoveId::Clinch);
+                    self.think_timer = self.reaction_delay() * 0.6;
+                    return inp;
+                }
+            }
+        }
+
+        // 1d. Proactive Corner Escape via Forward Weave -> Super Weave!
+        if near_wall
+            && me.can_act()
+            && me.weave_cooldown <= 0.0
+            && me.stamina >= 38.0
+            && dist <= 155.0
+            && self.think_timer <= 0.0
+            && (player.state == FighterState::Attack || player_approaching)
+            && Self::rand01() < if self.is_hard { 0.36 } else { 0.16 }
+        {
+            self.planned_super_weave = true;
+            self.guard_timer = 0.0;
+            inp.weave = true;
+            inp.move_x = dir_to_p;
+            self.think_timer = self.reaction_delay();
+            return inp;
         }
 
         // 2. Post-weave counter (supports weave-cancel after a clean SLIP or on Hard!)
