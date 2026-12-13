@@ -50,9 +50,15 @@ pub enum MoveId {
     ChoppingRight,
     Smash,
     Clinch,
+    WolfUpper,
+    WhiteFang,
+    HawkBody,
+    ChampCross,
     RedLightning,
     ReaperBarrage,
     TigerSmash,
+    HienFang,
+    BeetleUpper,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,21 +97,32 @@ impl MoveId {
             MoveId::ChoppingRight => "choppingRight",
             MoveId::Smash => "smash",
             MoveId::Clinch => "clinch",
+            MoveId::WolfUpper => "wolfUpper",
+            MoveId::WhiteFang => "whiteFang",
+            MoveId::HawkBody => "hawkBody",
+            MoveId::ChampCross => "champCross",
             MoveId::RedLightning => "redLightning",
             MoveId::ReaperBarrage => "reaperBarrage",
             MoveId::TigerSmash => "tigerSmash",
+            MoveId::HienFang => "hienFang",
+            MoveId::BeetleUpper => "beetleUpper",
         }
     }
 
     pub fn is_super(self) -> bool {
         matches!(
             self,
-            MoveId::Dempsey | MoveId::RedLightning | MoveId::ReaperBarrage | MoveId::TigerSmash
+            MoveId::Dempsey
+                | MoveId::RedLightning
+                | MoveId::ReaperBarrage
+                | MoveId::TigerSmash
+                | MoveId::HienFang
+                | MoveId::BeetleUpper
         )
     }
 
     pub fn is_barrage(self) -> bool {
-        matches!(self, MoveId::Dempsey | MoveId::ReaperBarrage)
+        matches!(self, MoveId::Dempsey | MoveId::ReaperBarrage | MoveId::HienFang)
     }
 }
 
@@ -165,7 +182,11 @@ pub fn get_move(id: MoveId) -> MoveData {
             knockback: 22.0, hit_type: HitType::Light, spirit_gain: 7.0,
             jp_sfx: "シュッ!", sfx_sub: "JAB!", height: MoveHeight::Mid, is_body: false, lunge: 14.0, cut_in: false,
             light_armor: false, cancel_on_block: true,
-            cancels_into: &[MoveId::Liver, MoveId::BodyCounter, MoveId::TigerBody, MoveId::JoltCounter, MoveId::RedLightning],
+            cancels_into: &[
+                MoveId::Liver, MoveId::BodyCounter, MoveId::TigerBody,
+                MoveId::WolfUpper, MoveId::HawkBody,
+                MoveId::JoltCounter, MoveId::RedLightning,
+            ],
             can_cancel_weave: true,
             accent: Color::from_rgba(18, 18, 22, 255),
         },
@@ -176,7 +197,12 @@ pub fn get_move(id: MoveId) -> MoveData {
             knockback: 18.0, hit_type: HitType::Light, spirit_gain: 7.0,
             jp_sfx: "ボッ!", sfx_sub: "BODY JAB!", height: MoveHeight::Body, is_body: true, lunge: 16.0, cut_in: false,
             light_armor: false, cancel_on_block: true,
-            cancels_into: &[MoveId::Liver, MoveId::BodyCounter, MoveId::TigerBody, MoveId::Gazelle, MoveId::JoltCounter, MoveId::Smash],
+            cancels_into: &[
+                MoveId::Liver, MoveId::BodyCounter, MoveId::TigerBody,
+                MoveId::WolfUpper, MoveId::HawkBody,
+                MoveId::Gazelle, MoveId::JoltCounter, MoveId::Smash,
+                MoveId::WhiteFang, MoveId::ChampCross,
+            ],
             can_cancel_weave: true,
             accent: Color::from_rgba(217, 38, 38, 255),
         },
@@ -336,6 +362,70 @@ pub fn get_move(id: MoveId) -> MoveData {
             cancels_into: &[], can_cancel_weave: false,
             accent: Color::from_rgba(245, 158, 11, 255),
         },
+        MoveId::WolfUpper => MoveData {
+            id, name: "WOLF UPPER", startup_f: 9, active_f: 5, recovery_f: 14,
+            hitstun_f: 27, blockstun_f: 15, hitstop_f: 6, blockstop_f: 4,
+            range: 126.0, damage: 16.0, guard_damage: 11.0, stamina_cost: 14.0,
+            knockback: 28.0, hit_type: HitType::Heavy, spirit_gain: 14.0,
+            jp_sfx: "ガッ!!", sfx_sub: "WOLF UPPER!", height: MoveHeight::Mid, is_body: false, lunge: 26.0, cut_in: false,
+            light_armor: false, cancel_on_block: false,
+            cancels_into: &[MoveId::WhiteFang, MoveId::HienFang],
+            can_cancel_weave: true,
+            accent: Color::from_rgba(220, 38, 38, 255),
+        },
+        MoveId::WhiteFang => MoveData {
+            id, name: "WHITE FANG", startup_f: 13, active_f: 6, recovery_f: 21,
+            hitstun_f: 35, blockstun_f: 17, hitstop_f: 9, blockstop_f: 5,
+            range: 144.0, damage: 26.0, guard_damage: 16.0, stamina_cost: 22.0,
+            knockback: 58.0, hit_type: HitType::Heavy, spirit_gain: 17.0,
+            jp_sfx: "白牙!!", sfx_sub: "WHITE FANG!!", height: MoveHeight::Overhead, is_body: false, lunge: 62.0, cut_in: false,
+            light_armor: false, cancel_on_block: false,
+            cancels_into: &[MoveId::HienFang],
+            can_cancel_weave: true,
+            accent: Color::from_rgba(220, 38, 38, 255),
+        },
+        MoveId::HawkBody => MoveData {
+            id, name: "CHAMP BODY", startup_f: 10, active_f: 5, recovery_f: 16,
+            hitstun_f: 27, blockstun_f: 17, hitstop_f: 7, blockstop_f: 4,
+            range: 126.0, damage: 20.0, guard_damage: 17.0, stamina_cost: 16.0,
+            knockback: 34.0, hit_type: HitType::Heavy, spirit_gain: 15.0,
+            jp_sfx: "ズドン!!", sfx_sub: "CHAMP BODY!", height: MoveHeight::Body, is_body: true, lunge: 28.0, cut_in: false,
+            light_armor: false, cancel_on_block: false,
+            cancels_into: &[MoveId::ChampCross, MoveId::BeetleUpper],
+            can_cancel_weave: true,
+            accent: Color::from_rgba(234, 179, 8, 255),
+        },
+        MoveId::ChampCross => MoveData {
+            id, name: "CHAMPION CROSS", startup_f: 14, active_f: 7, recovery_f: 22,
+            hitstun_f: 37, blockstun_f: 19, hitstop_f: 10, blockstop_f: 6,
+            range: 148.0, damage: 31.0, guard_damage: 22.0, stamina_cost: 24.0,
+            knockback: 64.0, hit_type: HitType::Heavy, spirit_gain: 18.0,
+            jp_sfx: "轟撃!!", sfx_sub: "CHAMP CROSS!!", height: MoveHeight::Overhead, is_body: false, lunge: 64.0, cut_in: false,
+            light_armor: true, cancel_on_block: false,
+            cancels_into: &[MoveId::BeetleUpper],
+            can_cancel_weave: true,
+            accent: Color::from_rgba(234, 179, 8, 255),
+        },
+        MoveId::HienFang => MoveData {
+            id, name: "WHITE FANG BARRAGE", startup_f: 10, active_f: 64, recovery_f: 19,
+            hitstun_f: 24, blockstun_f: 16, hitstop_f: 4, blockstop_f: 3,
+            range: 154.0, damage: 11.0, guard_damage: 9.0, stamina_cost: 0.0,
+            knockback: 22.0, hit_type: HitType::Heavy, spirit_gain: 0.0,
+            jp_sfx: "白狼の牙!!", sfx_sub: "WHITE FANG!!", height: MoveHeight::Mid, is_body: false, lunge: 24.0, cut_in: true,
+            light_armor: false, cancel_on_block: false,
+            cancels_into: &[], can_cancel_weave: false,
+            accent: Color::from_rgba(220, 38, 38, 255),
+        },
+        MoveId::BeetleUpper => MoveData {
+            id, name: "WORLD CHAMP UPPER", startup_f: 10, active_f: 8, recovery_f: 19,
+            hitstun_f: 46, blockstun_f: 22, hitstop_f: 13, blockstop_f: 6,
+            range: 164.0, damage: 50.0, guard_damage: 36.0, stamina_cost: 0.0,
+            knockback: 136.0, hit_type: HitType::Heavy, spirit_gain: 0.0,
+            jp_sfx: "王者の一撃!!", sfx_sub: "WORLD CHAMP!!", height: MoveHeight::Overhead, is_body: false, lunge: 86.0, cut_in: true,
+            light_armor: true, cancel_on_block: false,
+            cancels_into: &[], can_cancel_weave: false,
+            accent: Color::from_rgba(234, 179, 8, 255),
+        },
     }
 }
 
@@ -345,6 +435,8 @@ pub enum FighterId {
     Miyata,
     Mashiba,
     Sendo,
+    Volg,
+    Takamura,
 }
 
 impl FighterId {
@@ -354,6 +446,8 @@ impl FighterId {
             FighterId::Miyata => "miyata",
             FighterId::Mashiba => "mashiba",
             FighterId::Sendo => "sendo",
+            FighterId::Volg => "volg",
+            FighterId::Takamura => "takamura",
         }
     }
 
@@ -363,6 +457,8 @@ impl FighterId {
             "miyata" => Some(FighterId::Miyata),
             "mashiba" => Some(FighterId::Mashiba),
             "sendo" => Some(FighterId::Sendo),
+            "volg" => Some(FighterId::Volg),
+            "takamura" => Some(FighterId::Takamura),
             _ => None,
         }
     }
@@ -387,6 +483,8 @@ impl FighterId {
             FighterId::Miyata => MoveId::BodyCounter,
             FighterId::Mashiba => MoveId::WhipUpper,
             FighterId::Sendo => MoveId::TigerBody,
+            FighterId::Volg => MoveId::WolfUpper,
+            FighterId::Takamura => MoveId::HawkBody,
         }
     }
 
@@ -396,6 +494,8 @@ impl FighterId {
             FighterId::Miyata => MoveId::JoltCounter,
             FighterId::Mashiba => MoveId::ChoppingRight,
             FighterId::Sendo => MoveId::Smash,
+            FighterId::Volg => MoveId::WhiteFang,
+            FighterId::Takamura => MoveId::ChampCross,
         }
     }
 
@@ -405,6 +505,8 @@ impl FighterId {
             FighterId::Miyata => MoveId::RedLightning,
             FighterId::Mashiba => MoveId::ReaperBarrage,
             FighterId::Sendo => MoveId::TigerSmash,
+            FighterId::Volg => MoveId::HienFang,
+            FighterId::Takamura => MoveId::BeetleUpper,
         }
     }
 
@@ -414,6 +516,8 @@ impl FighterId {
             FighterId::Miyata => "RED LIGHTNING!",
             FighterId::Mashiba => "REAPER READY!",
             FighterId::Sendo => "TIGER SMASH!",
+            FighterId::Volg => "WHITE FANG!",
+            FighterId::Takamura => "WORLD CHAMP!",
         }
     }
 }
@@ -466,14 +570,59 @@ pub const PLAYER_CONFIG: FighterConfig = FighterConfig {
     }),
 };
 
+pub const VOLG_CONFIG: FighterConfig = FighterConfig {
+    id: FighterId::Volg,
+    bout_number: 4,
+    name: "VOLG ZANGIEF",
+    short_name: "VOLG",
+    style: "Red Wolf - White Fang",
+    quote: "\"A lone wolf never shows mercy in the ring.\"",
+    max_hp: 135.0,
+    max_stamina: 105.0,
+    speed: 300.0,
+    height_scale: 1.01,
+    accent: Color::new(0.86, 0.15, 0.15, 1.0),
+    ai_profile: Some(AiProfile {
+        guard_chance: 0.44,
+        weave_chance: 0.38,
+        counter_tendency: 0.46,
+        special_move: MoveId::WhiteFang,
+        reaction_min: 0.17,
+        reaction_max: 0.34,
+    }),
+};
+
+pub const TAKAMURA_CONFIG: FighterConfig = FighterConfig {
+    id: FighterId::Takamura,
+    bout_number: 5,
+    name: "MAMORU TAKAMURA",
+    short_name: "TAKAMURA",
+    style: "World Champion - Heavyweight",
+    quote: "\"What can Takamura Mamoru do? ANYTHING!!\"",
+    max_hp: 175.0,
+    max_stamina: 125.0,
+    speed: 285.0,
+    height_scale: 1.09,
+    accent: Color::new(0.92, 0.70, 0.03, 1.0),
+    ai_profile: Some(AiProfile {
+        guard_chance: 0.38,
+        weave_chance: 0.42,
+        counter_tendency: 0.48,
+        special_move: MoveId::ChampCross,
+        reaction_min: 0.15,
+        reaction_max: 0.30,
+    }),
+};
+
 pub fn fighter_config_by_id(id: FighterId, is_player: bool) -> FighterConfig {
     let mut cfg = match id {
         FighterId::Ippo => PLAYER_CONFIG,
         FighterId::Miyata => OPPONENTS[0],
         FighterId::Mashiba => OPPONENTS[1],
         FighterId::Sendo => OPPONENTS[2],
+        FighterId::Volg => VOLG_CONFIG,
+        FighterId::Takamura => TAKAMURA_CONFIG,
     };
-    // Normalize playable HP/Stamina when controlled by the human player (Sendo's 185/130 is boss-tuned)
     if is_player {
         match id {
             FighterId::Sendo => {
@@ -484,17 +633,23 @@ pub fn fighter_config_by_id(id: FighterId, is_player: bool) -> FighterConfig {
                 cfg.max_hp = 135.0;
                 cfg.max_stamina = 105.0;
             }
+            FighterId::Takamura => {
+                cfg.max_hp = 150.0;
+                cfg.max_stamina = 115.0;
+            }
             _ => {}
         }
     }
     cfg
 }
 
-pub const ALL_FIGHTER_IDS: [FighterId; 4] = [
+pub const ALL_FIGHTER_IDS: [FighterId; 6] = [
     FighterId::Ippo,
     FighterId::Miyata,
     FighterId::Mashiba,
     FighterId::Sendo,
+    FighterId::Volg,
+    FighterId::Takamura,
 ];
 
 pub const OPPONENTS: [FighterConfig; 3] = [

@@ -566,6 +566,8 @@ impl RivalAI {
             FighterId::Mashiba => self.think_mashiba(me, player, dist, dir_to_p, player_approaching, near_wall, inp),
             FighterId::Sendo => self.think_sendo(me, player, dist, dir_to_p, inp),
             FighterId::Ippo => self.think_ippo(me, player, dist, dir_to_p, inp),
+            FighterId::Volg => self.think_volg(me, player, dist, dir_to_p, near_wall, inp),
+            FighterId::Takamura => self.think_takamura(me, player, dist, dir_to_p, inp),
         }
     }
 
@@ -826,6 +828,102 @@ impl RivalAI {
         // Slightly outside jab range: Gazelle Punch lunge or step forward aggressively!
         if dist <= gazelle.range && me.stamina >= gazelle.stamina_cost && Self::rand01() < self.scale_chance(0.38) {
             inp.attack = Some(MoveId::Gazelle);
+            return inp;
+        }
+
+        self.desired_move_x = dir_to_p;
+        inp.move_x = self.desired_move_x;
+        inp
+    }
+
+    fn think_volg(
+        &mut self, me: &Fighter, player: &Fighter, dist: f32, dir_to_p: i8, near_wall: bool, mut inp: FighterInput,
+    ) -> FighterInput {
+        let jab = get_move(MoveId::Jab);
+        let wup = get_move(MoveId::WolfUpper);
+        let wfang = get_move(MoveId::WhiteFang);
+        let is_lethal = player.hp <= 18.0;
+
+        if dist <= jab.range {
+            let r = Self::rand01();
+            if self.player_guard_duration > 0.5 && r < 0.45 {
+                inp.attack = Some(MoveId::BodyJab);
+                self.queued_follow_up = Some(MoveId::WolfUpper);
+                return inp;
+            }
+            if r < 0.48 {
+                inp.attack = Some(MoveId::Jab);
+                if is_lethal || Self::rand01() < self.scale_chance(0.65) {
+                    self.queued_follow_up = Some(MoveId::WolfUpper);
+                }
+                return inp;
+            } else if dist <= wup.range && r < 0.80 && me.stamina >= wup.stamina_cost {
+                inp.attack = Some(MoveId::WolfUpper);
+                if is_lethal || Self::rand01() < self.scale_chance(0.65) {
+                    self.queued_follow_up = Some(MoveId::WhiteFang);
+                }
+                return inp;
+            } else if dist <= wfang.range && me.stamina >= wfang.stamina_cost {
+                inp.attack = Some(MoveId::WhiteFang);
+                return inp;
+            }
+        }
+
+        if dist <= wfang.range && me.stamina >= wfang.stamina_cost && Self::rand01() < self.scale_chance(0.42) {
+            inp.attack = Some(MoveId::WhiteFang);
+            return inp;
+        }
+        if dist > 130.0 && dist < 210.0 && me.weave_cooldown <= 0.0 && Self::rand01() < self.scale_chance(0.4) {
+            inp.weave = true;
+            inp.move_x = if near_wall { dir_to_p } else { dir_to_p };
+            self.post_weave_punish = true;
+            return inp;
+        }
+
+        self.desired_move_x = dir_to_p;
+        inp.move_x = self.desired_move_x;
+        inp
+    }
+
+    fn think_takamura(
+        &mut self, me: &Fighter, player: &Fighter, dist: f32, dir_to_p: i8, mut inp: FighterInput,
+    ) -> FighterInput {
+        let jab = get_move(MoveId::Jab);
+        let hbody = get_move(MoveId::HawkBody);
+        let cross = get_move(MoveId::ChampCross);
+        let is_lethal = player.hp <= 22.0;
+
+        if dist <= jab.range {
+            let r = Self::rand01();
+            if self.player_guard_duration > 0.5 && dist <= hbody.range && me.stamina >= hbody.stamina_cost {
+                inp.attack = Some(MoveId::HawkBody);
+                self.queued_follow_up = Some(MoveId::ChampCross);
+                return inp;
+            }
+            if r < 0.40 {
+                inp.attack = Some(MoveId::Jab);
+                self.queued_follow_up = Some(MoveId::HawkBody);
+                return inp;
+            } else if dist <= hbody.range && r < 0.72 && me.stamina >= hbody.stamina_cost {
+                inp.attack = Some(MoveId::HawkBody);
+                if is_lethal || Self::rand01() < self.scale_chance(0.60) {
+                    self.queued_follow_up = Some(MoveId::ChampCross);
+                }
+                return inp;
+            } else if dist <= cross.range && me.stamina >= cross.stamina_cost {
+                inp.attack = Some(MoveId::ChampCross);
+                return inp;
+            }
+        }
+
+        if dist <= cross.range && me.stamina >= cross.stamina_cost && Self::rand01() < self.scale_chance(0.46) {
+            inp.attack = Some(MoveId::ChampCross);
+            return inp;
+        }
+        if dist > 120.0 && dist < 215.0 && me.weave_cooldown <= 0.0 && Self::rand01() < self.scale_chance(0.44) {
+            inp.weave = true;
+            inp.move_x = dir_to_p;
+            self.post_weave_punish = true;
             return inp;
         }
 

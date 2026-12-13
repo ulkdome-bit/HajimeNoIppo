@@ -67,13 +67,19 @@ pub fn encode_input(inp: &FighterInput) -> String {
             MoveId::Dempsey
             | MoveId::RedLightning
             | MoveId::ReaperBarrage
-            | MoveId::TigerSmash => "DEMP",
+            | MoveId::TigerSmash
+            | MoveId::HienFang
+            | MoveId::BeetleUpper => "DEMP",
             MoveId::JoltCounter => "JOLT",
             MoveId::FlickerJab => "FLICK",
             MoveId::LowFlicker => "LFLICK",
             MoveId::ChoppingRight => "CHOP",
             MoveId::Smash => "SMASH",
             MoveId::Clinch => "CLINCH",
+            MoveId::WolfUpper => "WUP",
+            MoveId::WhiteFang => "WFANG",
+            MoveId::HawkBody => "HBODY",
+            MoveId::ChampCross => "CCROSS",
         });
     }
     if inp.dempsey {
@@ -107,6 +113,10 @@ pub fn decode_input(code: &str) -> FighterInput {
             "CHOP" => inp.attack = Some(MoveId::ChoppingRight),
             "SMASH" => inp.attack = Some(MoveId::Smash),
             "CLINCH" => inp.attack = Some(MoveId::Clinch),
+            "WUP" => inp.attack = Some(MoveId::WolfUpper),
+            "WFANG" => inp.attack = Some(MoveId::WhiteFang),
+            "HBODY" => inp.attack = Some(MoveId::HawkBody),
+            "CCROSS" => inp.attack = Some(MoveId::ChampCross),
             "DEMP" => inp.dempsey = true,
             _ => {}
         }

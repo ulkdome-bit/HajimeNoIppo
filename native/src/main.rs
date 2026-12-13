@@ -154,6 +154,12 @@ struct GameApp {
     training_combo_dmg: i32,
     training_combo_hits: u32,
     dummy_was_hit: bool,
+    dummy_recording: bool,
+    dummy_playing: bool,
+    dummy_recorded: Vec<u16>,
+    dummy_play_idx: usize,
+    set_p1_wins: u32,
+    set_p2_wins: u32,
     input_history: Vec<(String, u32)>,
     prev_screen_before_movelist: Screen,
     difficulty: Difficulty,
@@ -196,6 +202,8 @@ struct GameApp {
     cam_zoom: f32,
     cam_punch_zoom: f32,
     cam_punch_timer: f32,
+    rope_impulse: f32,
+    rope_phase: f32,
 
     particles: Vec<Particle>,
     impact_stars: Vec<ImpactStar>,
@@ -262,6 +270,12 @@ impl GameApp {
             training_combo_dmg: 0,
             training_combo_hits: 0,
             dummy_was_hit: false,
+            dummy_recording: false,
+            dummy_playing: false,
+            dummy_recorded: Vec::new(),
+            dummy_play_idx: 0,
+            set_p1_wins: 0,
+            set_p2_wins: 0,
             input_history: Vec::with_capacity(14),
             prev_screen_before_movelist: Screen::Pause,
             difficulty: Difficulty::Normal,
@@ -296,6 +310,8 @@ impl GameApp {
             cam_zoom: 1.0,
             cam_punch_zoom: 1.0,
             cam_punch_timer: 0.0,
+            rope_impulse: 0.0,
+            rope_phase: 0.0,
             particles: Vec::new(),
             impact_stars: Vec::new(),
             popups: Vec::new(),
@@ -802,6 +818,7 @@ impl GameApp {
                     self.input.clear_buffer();
                     self.audio.play_down();
                     self.audio.play_crowd_roar(1.35);
+                    self.rope_impulse = self.rope_impulse.max(12.0);
                     self.invert_timer = self.invert_timer.max(0.18);
                     self.hitstop = self.hitstop.max(0.22);
                     self.shake = self.shake.max(20.0);
@@ -823,6 +840,19 @@ impl GameApp {
                     };
                     self.trigger_banner("DOWN!!", CRIMSON, 1.0);
                     self.logger.log_event("DOWN", format!("{name} kd={knockdowns}"));
+                }
+                CombatEvent::RopeBounce { x, y } => {
+                    self.rope_impulse = 17.0;
+                    self.shake = self.shake.max(11.0);
+                    self.spawn_star(x, y, 42.0, GOLD);
+                    self.spawn_popup(x, y - 34.0, "ロープ反動!!", "ROPE BOUNCE!", GOLD, 1.3);
+                }
+                CombatEvent::CrossCounter { x, y } => {
+                    self.invert_timer = self.invert_timer.max(0.14);
+                    self.cam_punch_zoom = self.cam_punch_zoom.max(1.16);
+                    self.cam_punch_timer = self.cam_punch_timer.max(0.40);
+                    self.spawn_star(x, y, 64.0, CRIMSON);
+                    self.spawn_popup(x, y - 56.0, "クロスカウンター!!", "CROSS COUNTER!!", CRIMSON, 1.55);
                 }
                 CombatEvent::FootStep { x, y, dir, is_back, is_player } => {
                     self.spawn_dust(x, y, dir);
@@ -895,6 +925,13 @@ impl GameApp {
         self.last_player_won = player_won;
         self.last_reason = reason.to_string();
         self.result_delay = 0.9;
+        if self.net_session.is_some() || self.local_2p_mode {
+            if player_won {
+                self.set_p1_wins += 1;
+            } else {
+                self.set_p2_wins += 1;
+            }
+        }
 
         let winner_name = if player_won {
             self.player.config.name
@@ -1031,6 +1068,11 @@ impl GameApp {
 
         // Effects decay
         self.shake = (self.shake - dt * 42.0).max(0.0);
+        self.rope_impulse = (self.rope_impulse * (1.0 - dt * 4.5).max(0.0)).max(0.0);
+        if self.rope_impulse < 0.1 {
+            self.rope_impulse = 0.0;
+        }
+        self.rope_phase += dt * 42.0;
         self.invert_timer = (self.invert_timer - dt).max(0.0);
         self.speed_lines_timer = (self.speed_lines_timer - dt).max(0.0);
         self.banner_timer = (self.banner_timer - dt).max(0.0);
@@ -1198,32 +1240,51 @@ impl GameApp {
             self.replay_recorder.record_frame(Some(p_i), Some(o_i), false);
             (p_i, o_i)
         } else if self.training_mode {
-            let p_i = self.input.sample_combat_input(self.player.config.id, false);
-            self.record_input_history(&p_i);
-            if self.opponent.state == FighterState::Hitstun {
-                self.dummy_was_hit = true;
-            }
-            let o_i = match self.dummy_mode {
-                DummyMode::Stand => FighterInput::default(),
-                DummyMode::GuardHigh => FighterInput { guard: true, down: false, ..Default::default() },
-                DummyMode::GuardBody => FighterInput { guard: true, down: true, ..Default::default() },
-                DummyMode::GuardAfterHit => {
-                    if self.dummy_was_hit && self.opponent.state != FighterState::Hitstun {
-                        let need_low = self
-                            .player
-                            .current_move
-                            .map(|m| get_move(m).height == MoveHeight::Body)
-                            .unwrap_or(false);
-                        FighterInput { guard: true, down: need_low, ..Default::default() }
-                    } else {
-                        FighterInput::default()
+            let sampled = self.input.sample_combat_input(
+                if self.dummy_recording { self.opponent.config.id } else { self.player.config.id },
+                false,
+            );
+            if self.dummy_recording {
+                // Player controls the dummy directly while recording (max 300 frames = 5s)
+                let bits = sampled.to_net_bits(self.opponent.config.id, false);
+                self.dummy_recorded.push(bits);
+                if self.dummy_recorded.len() >= 300 {
+                    self.dummy_recording = false;
+                }
+                (FighterInput::default(), sampled)
+            } else {
+                self.record_input_history(&sampled);
+                if self.opponent.state == FighterState::Hitstun {
+                    self.dummy_was_hit = true;
+                }
+                let o_i = if self.dummy_playing && !self.dummy_recorded.is_empty() {
+                    let bits = self.dummy_recorded[self.dummy_play_idx % self.dummy_recorded.len()];
+                    self.dummy_play_idx = (self.dummy_play_idx + 1) % self.dummy_recorded.len();
+                    FighterInput::from_net_bits(bits, self.opponent.config.id).0
+                } else {
+                    match self.dummy_mode {
+                        DummyMode::Stand => FighterInput::default(),
+                        DummyMode::GuardHigh => FighterInput { guard: true, down: false, ..Default::default() },
+                        DummyMode::GuardBody => FighterInput { guard: true, down: true, ..Default::default() },
+                        DummyMode::GuardAfterHit => {
+                            if self.dummy_was_hit && self.opponent.state != FighterState::Hitstun {
+                                let need_low = self
+                                    .player
+                                    .current_move
+                                    .map(|m| get_move(m).height == MoveHeight::Body)
+                                    .unwrap_or(false);
+                                FighterInput { guard: true, down: need_low, ..Default::default() }
+                            } else {
+                                FighterInput::default()
+                            }
+                        }
+                        DummyMode::CpuNormal | DummyMode::CpuHard => {
+                            self.ai.get_input(dt, &self.opponent, &self.player)
+                        }
                     }
-                }
-                DummyMode::CpuNormal | DummyMode::CpuHard => {
-                    self.ai.get_input(dt, &self.opponent, &self.player)
-                }
-            };
-            (p_i, o_i)
+                };
+                (sampled, o_i)
+            }
         } else {
             let p_i = self.input.sample_combat_input(self.player.config.id, false);
             let o_i = self.ai.get_input(dt, &self.opponent, &self.player);
@@ -1410,6 +1471,21 @@ impl GameApp {
                     self.player.spirit = 100.0;
                 }
             }
+            if is_key_pressed(KeyCode::Key3) {
+                if self.dummy_recording {
+                    self.dummy_recording = false;
+                } else {
+                    self.dummy_playing = false;
+                    self.dummy_recorded.clear();
+                    self.dummy_recording = true;
+                    self.input.clear_buffer();
+                }
+            }
+            if is_key_pressed(KeyCode::Key4) && !self.dummy_recorded.is_empty() {
+                self.dummy_recording = false;
+                self.dummy_playing = !self.dummy_playing;
+                self.dummy_play_idx = 0;
+            }
             if is_key_pressed(KeyCode::R) {
                 self.reset_training_positions();
             }
@@ -1576,6 +1652,8 @@ impl GameApp {
                 }
                 if nav.confirm || mouse_confirm {
                     self.net_session = None;
+                    self.set_p1_wins = 0;
+                    self.set_p2_wins = 0;
                     match self.menu_idx {
                         0 => {
                             self.tournament_mode = true;
@@ -1692,8 +1770,9 @@ impl GameApp {
                 }
                 if nav.nav_x != 0 {
                     if self.menu_idx == 0 {
+                        let n = ALL_FIGHTER_IDS.len();
                         let cur = ALL_FIGHTER_IDS.iter().position(|&id| id == self.player_id).unwrap_or(0);
-                        let next = ((cur as i32 + nav.nav_x as i32).rem_euclid(4)) as usize;
+                        let next = ((cur as i32 + nav.nav_x as i32).rem_euclid(n as i32)) as usize;
                         self.player_id = ALL_FIGHTER_IDS[next];
                         self.audio.play_step(false);
                     } else if self.menu_idx == 1 {
@@ -1728,7 +1807,7 @@ impl GameApp {
                     match self.menu_idx {
                         0 => {
                             let cur = ALL_FIGHTER_IDS.iter().position(|&id| id == self.player_id).unwrap_or(0);
-                            self.player_id = ALL_FIGHTER_IDS[(cur + 1) % 4];
+                            self.player_id = ALL_FIGHTER_IDS[(cur + 1) % ALL_FIGHTER_IDS.len()];
                         }
                         1 => {
                             self.online_delay = (self.online_delay + 1) % 5;
@@ -1843,23 +1922,25 @@ impl GameApp {
                 }
             }
             Screen::Select => {
-                // 0: Ippo, 1: Miyata, 2: Mashiba, 3: Sendo, 4: Back
-                // [T] or click top-right pill to cycle Stage!
-                if is_key_pressed(KeyCode::T) || (left_click && Self::pt_in(mx, my, 760.0, 82.0, 264.0, 38.0)) {
+                // 0..=5: 6 Boxers (3x2 grid), 6: Back
+                if is_key_pressed(KeyCode::T) || (left_click && Self::pt_in(mx, my, 760.0, 68.0, 264.0, 36.0)) {
                     self.stage = self.stage.next();
                     self.audio.play_step(false);
                 }
-                let count = 5usize;
-                let step = if nav.nav_x != 0 { nav.nav_x } else { nav.nav_y };
+                let count = 7usize;
+                let step = if nav.nav_x != 0 { nav.nav_x } else if nav.nav_y != 0 { nav.nav_y * 3 } else { 0 };
                 if step != 0 {
                     self.menu_idx = ((self.menu_idx as i32 + step as i32).rem_euclid(count as i32)) as usize;
                     self.audio.play_step(false);
                 }
                 let mut mouse_confirm = false;
                 if mouse_moved || left_click {
-                    for i in 0..4 {
-                        let cx = 76.0 + i as f32 * 242.0;
-                        if Self::pt_in(mx, my, cx, 146.0, 224.0, 296.0) {
+                    for i in 0..6 {
+                        let col = i % 3;
+                        let row = i / 3;
+                        let cx = 86.0 + col as f32 * 316.0;
+                        let cy = 122.0 + row as f32 * 172.0;
+                        if Self::pt_in(mx, my, cx, cy, 296.0, 158.0) {
                             if self.menu_idx != i {
                                 self.menu_idx = i;
                                 self.audio.play_step(false);
@@ -1870,9 +1951,9 @@ impl GameApp {
                             break;
                         }
                     }
-                    if Self::pt_in(mx, my, 430.0, 466.0, 240.0, 46.0) {
-                        if self.menu_idx != 4 {
-                            self.menu_idx = 4;
+                    if Self::pt_in(mx, my, 430.0, 476.0, 240.0, 44.0) {
+                        if self.menu_idx != 6 {
+                            self.menu_idx = 6;
                             self.audio.play_step(false);
                         }
                         if left_click {
@@ -1889,7 +1970,7 @@ impl GameApp {
                         self.menu_idx = 0;
                     }
                 } else if nav.confirm || mouse_confirm {
-                    if self.menu_idx < 4 {
+                    if self.menu_idx < 6 {
                         let chosen = ALL_FIGHTER_IDS[self.menu_idx];
                         if self.select_step == 0 {
                             self.player_id = chosen;
@@ -1898,8 +1979,7 @@ impl GameApp {
                                 self.enter_intro();
                             } else {
                                 self.select_step = 1;
-                                // Default opponent cursor to the next boxer
-                                self.menu_idx = (self.menu_idx + 1) % 4;
+                                self.menu_idx = (self.menu_idx + 1) % 6;
                             }
                         } else {
                             self.opponent_id = chosen;
@@ -2451,10 +2531,23 @@ impl GameApp {
         draw_rectangle(VIRTUAL_W - 81.0, 270.0, 26.0, 198.0, right_post);
         draw_rectangle_lines(VIRTUAL_W - 81.0, 270.0, 26.0, 198.0, 4.0, INK);
 
-        // 3 Ring ropes
-        for ry in [310.0, 364.0, 418.0] {
-            draw_line(74.0, ry, VIRTUAL_W - 74.0, ry, 7.0, INK);
-            draw_line(74.0, ry - 0.8, VIRTUAL_W - 74.0, ry - 0.8, 2.8, PAPER);
+        // 3 Physics-Animated Ring Ropes (flex & vibrate on Rope Bounce & Knockdowns!)
+        let x0 = 74.0;
+        let x1 = VIRTUAL_W - 74.0;
+        let segs = 16usize;
+        let wave_amp = self.rope_impulse * self.rope_phase.sin();
+        for (ri, ry) in [310.0, 364.0, 418.0].iter().enumerate() {
+            let phase_mult = if ri == 1 { 1.15 } else { 0.85 };
+            for s in 0..segs {
+                let t0 = s as f32 / segs as f32;
+                let t1 = (s + 1) as f32 / segs as f32;
+                let px0 = x0 + (x1 - x0) * t0;
+                let px1 = x0 + (x1 - x0) * t1;
+                let py0 = ry + (t0 * std::f32::consts::PI).sin() * wave_amp * phase_mult;
+                let py1 = ry + (t1 * std::f32::consts::PI).sin() * wave_amp * phase_mult;
+                draw_line(px0, py0, px1, py1, 7.0, INK);
+                draw_line(px0, py0 - 0.8, px1, py1 - 0.8, 2.8, PAPER);
+            }
         }
     }
 
@@ -2653,6 +2746,25 @@ impl GameApp {
         } else if f.state == FighterState::Weave {
             for i in (1..=2).rev() {
                 self.draw_fighter_sprite(f, rx - f.weave_dir * (i as f32 * 18.0), f.y, Some(0.28 / i as f32));
+            }
+        }
+
+        // Fighting Spirit Aura when 100% Spirit or < 25% HP!
+        if f.state != FighterState::Down && (f.spirit >= 100.0 || f.hp / f.max_hp <= 0.25) {
+            let aura_col = if f.spirit >= 100.0 { f.config.accent } else { CRIMSON };
+            for i in 0..7 {
+                let phase = self.sim_time * 8.0 + i as f32 * 1.3;
+                let rise = (phase.fract()) * 165.0;
+                let ox = ((i as f32 - 3.0) * 16.0) + (phase * 2.0).sin() * 6.0;
+                let a = (1.0 - rise / 165.0) * 0.65;
+                draw_line(
+                    rx + ox,
+                    f.y - rise,
+                    rx + ox,
+                    f.y - rise - 26.0,
+                    3.2,
+                    Color::new(aura_col.r, aura_col.g, aura_col.b, a),
+                );
             }
         }
 
@@ -2921,9 +3033,20 @@ impl GameApp {
             self.txt(&format!("{}:{:02}", secs / 60, secs % 60), VIRTUAL_W * 0.5 - 32.0, 66.0, 38.0, WHITE);
         }
 
-        if !self.training_mode && self.difficulty == Difficulty::Hard {
+        if !self.training_mode && self.difficulty == Difficulty::Hard && !self.local_2p_mode && self.net_session.is_none() {
             draw_rectangle(VIRTUAL_W * 0.5 - 52.0, 84.0, 104.0, 20.0, CRIMSON);
             self.txt("HARD MODE", VIRTUAL_W * 0.5 - 40.0, 99.0, 16.0, WHITE);
+        } else if self.local_2p_mode || self.net_session.is_some() {
+            let y_off = if self.net_session.is_some() { 112.0 } else { 84.0 };
+            draw_rectangle(VIRTUAL_W * 0.5 - 76.0, y_off, 152.0, 22.0, INK);
+            draw_rectangle_lines(VIRTUAL_W * 0.5 - 76.0, y_off, 152.0, 22.0, 1.5, GOLD);
+            self.txt(
+                &format!("SET:  {}  -  {}", self.set_p1_wins, self.set_p2_wins),
+                VIRTUAL_W * 0.5 - 52.0,
+                y_off + 16.0,
+                16.0,
+                GOLD,
+            );
         }
 
         self.draw_fighter_hud(20.0, 14.0, 366.0, &self.player, false);
@@ -3358,13 +3481,13 @@ impl GameApp {
     }
 
     fn draw_select_cards_with_header(&self, header: &str) {
-        self.txt(header, 76.0, 112.0, 30.0, INK);
+        self.txt(header, 86.0, 96.0, 28.0, INK);
         // Clickable / [T] Stage Selector pill!
         self.draw_menu_button(
             760.0,
-            82.0,
+            68.0,
             264.0,
-            38.0,
+            36.0,
             &format!("[T] {}", self.stage.label()),
             false,
             true,
@@ -3372,28 +3495,31 @@ impl GameApp {
 
         for (i, &fid) in ALL_FIGHTER_IDS.iter().enumerate() {
             let cfg = fighter_config_by_id(fid, self.select_step == 0);
-            let cx = 76.0 + i as f32 * 242.0;
-            let cy = 146.0;
+            let col = i % 3;
+            let row = i / 3;
+            let cx = 86.0 + col as f32 * 316.0;
+            let cy = 122.0 + row as f32 * 172.0;
             let sel = self.menu_idx == i;
             let is_picked_p1 = self.select_step == 1 && fid == self.player_id;
-            draw_rectangle(cx, cy, 224.0, 296.0, if sel { Color::new(1.0, 0.96, 0.88, 1.0) } else { WHITE });
-            draw_rectangle_lines(cx, cy, 224.0, 296.0, if sel { 5.0 } else { 3.0 }, if sel { CRIMSON } else { INK });
+            draw_rectangle(cx, cy, 296.0, 158.0, if sel { Color::new(1.0, 0.96, 0.88, 1.0) } else { WHITE });
+            draw_rectangle_lines(cx, cy, 296.0, 158.0, if sel { 5.0 } else { 3.0 }, if sel { CRIMSON } else { INK });
             if let Some(p) = self.sprites.get_portrait(fid) {
-                draw_texture_ex(p, cx + 10.0, cy + 10.0, WHITE, DrawTextureParams { dest_size: Some(vec2(204.0, 124.0)), ..Default::default() });
+                draw_texture_ex(p, cx + 8.0, cy + 8.0, WHITE, DrawTextureParams { dest_size: Some(vec2(114.0, 142.0)), ..Default::default() });
             }
             if is_picked_p1 {
-                draw_rectangle(cx + 10.0, cy + 10.0, 64.0, 22.0, CRIMSON);
-                self.txt("P1", cx + 28.0, cy + 27.0, 18.0, WHITE);
+                draw_rectangle(cx + 8.0, cy + 8.0, 46.0, 20.0, CRIMSON);
+                self.txt("P1", cx + 18.0, cy + 23.0, 16.0, WHITE);
             }
-            self.txt(cfg.short_name, cx + 12.0, cy + 162.0, 26.0, INK);
-            self.txt(cfg.style, cx + 12.0, cy + 186.0, 15.0, Color::new(0.3, 0.3, 0.35, 1.0));
-            self.txt(&format!("SIG: {}", get_move(fid.heavy_move()).name), cx + 12.0, cy + 216.0, 15.0, CRIMSON);
-            self.txt(&format!("SUP: {}", get_move(fid.super_move()).name), cx + 12.0, cy + 238.0, 15.0, cfg.accent);
-            self.txt(&format!("HP: {}   SPD: {}", cfg.max_hp as i32, cfg.speed as i32), cx + 12.0, cy + 274.0, 17.0, INK);
+            self.txt(cfg.short_name, cx + 130.0, cy + 32.0, 24.0, INK);
+            self.txt(cfg.style, cx + 130.0, cy + 54.0, 14.0, Color::new(0.3, 0.3, 0.35, 1.0));
+            self.txt(&format!("MED: {}", get_move(fid.med_move()).name), cx + 130.0, cy + 80.0, 13.5, DARKBLUE);
+            self.txt(&format!("HVY: {}", get_move(fid.heavy_move()).name), cx + 130.0, cy + 100.0, 13.5, CRIMSON);
+            self.txt(&format!("SUP: {}", get_move(fid.super_move()).name), cx + 130.0, cy + 120.0, 13.5, cfg.accent);
+            self.txt(&format!("HP:{} SPD:{}", cfg.max_hp as i32, cfg.speed as i32), cx + 130.0, cy + 144.0, 15.0, INK);
         }
 
         let back_lbl = if self.select_step == 1 { "BACK TO BOXER" } else { "BACK" };
-        self.draw_menu_button(430.0, 466.0, 240.0, 46.0, back_lbl, self.menu_idx == 4, false);
+        self.draw_menu_button(430.0, 476.0, 240.0, 44.0, back_lbl, self.menu_idx == 6, false);
     }
 
     fn draw_intro_overlay(&self) {
@@ -3433,16 +3559,25 @@ impl GameApp {
     fn draw_training_hud(&self) {
         let y = if self.show_frame_data { VIRTUAL_H - 96.0 } else { VIRTUAL_H - 36.0 };
         draw_rectangle(24.0, y, VIRTUAL_W - 48.0, 28.0, Color::new(0.06, 0.06, 0.08, 0.90));
-        draw_rectangle_lines(24.0, y, VIRTUAL_W - 48.0, 28.0, 2.0, GOLD);
-        let sp = if self.training_auto_spirit { "AUTO 100%" } else { "NORMAL" };
+        let border_col = if self.dummy_recording { CRIMSON } else if self.dummy_playing { GREEN } else { GOLD };
+        draw_rectangle_lines(24.0, y, VIRTUAL_W - 48.0, 28.0, 2.0, border_col);
+        let sp = if self.training_auto_spirit { "100%" } else { "NORM" };
+        let rec = if self.dummy_recording {
+            "REC●"
+        } else if self.dummy_playing {
+            "LOOP▶"
+        } else {
+            "IDLE"
+        };
         let txt = format!(
-            "[1] DUMMY: {}  |  [2] SPIRIT: {}  |  [R] RESET  |  [M] MOVES  |  [F] HITBOX  |  COMBO: {} HIT ({} DMG)",
+            "[1] {} | [2] SP:{} | [3] REC [4] PLAY ({}) | [R] RST | [M] MOVES | COMBO: {}H ({}D)",
             self.dummy_mode.label(),
             sp,
+            rec,
             self.training_combo_hits,
             self.training_combo_dmg
         );
-        self.txt(&txt, 34.0, y + 19.0, 15.0, GOLD);
+        self.txt(&txt, 34.0, y + 19.0, 15.0, border_col);
     }
 
     fn draw_pause_overlay(&self) {

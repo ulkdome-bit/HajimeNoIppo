@@ -263,7 +263,7 @@ impl SpriteBank {
         let assets = resolve_assets_dir();
         let mut fighters = HashMap::new();
 
-        for id in [FighterId::Ippo, FighterId::Miyata, FighterId::Mashiba, FighterId::Sendo] {
+        for id in crate::data::ALL_FIGHTER_IDS {
             let key = id.key_str();
             let sheet_path = assets.join("sprites").join(format!("{key}.jpg"));
             let ext_jpg = assets.join("sprites").join(format!("{key}_ext.jpg"));

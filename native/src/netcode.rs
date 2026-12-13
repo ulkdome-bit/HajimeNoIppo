@@ -22,6 +22,8 @@ fn fid_to_u8(id: FighterId) -> u8 {
         FighterId::Miyata => 1,
         FighterId::Mashiba => 2,
         FighterId::Sendo => 3,
+        FighterId::Volg => 4,
+        FighterId::Takamura => 5,
     }
 }
 
@@ -30,6 +32,8 @@ fn u8_to_fid(v: u8) -> FighterId {
         1 => FighterId::Miyata,
         2 => FighterId::Mashiba,
         3 => FighterId::Sendo,
+        4 => FighterId::Volg,
+        5 => FighterId::Takamura,
         _ => FighterId::Ippo,
     }
 }
@@ -203,7 +207,9 @@ impl RollbackSession {
             FighterId::Ippo => FighterId::Miyata,
             FighterId::Miyata => FighterId::Mashiba,
             FighterId::Mashiba => FighterId::Sendo,
-            FighterId::Sendo => FighterId::Ippo,
+            FighterId::Sendo => FighterId::Volg,
+            FighterId::Volg => FighterId::Takamura,
+            FighterId::Takamura => FighterId::Ippo,
         };
     }
 

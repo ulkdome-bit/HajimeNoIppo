@@ -195,6 +195,8 @@ pub enum CombatEvent {
         is_counter: bool, is_punish: bool,
     },
     Down { fighter_is_player: bool, name: &'static str, knockdowns: u32 },
+    RopeBounce { x: f32, y: f32 },
+    CrossCounter { x: f32, y: f32 },
     FootStep { x: f32, y: f32, dir: f32, is_back: bool, is_player: bool },
     Whiff { x: f32, y: f32, dir: f32, is_body: bool },
 }
@@ -1009,11 +1011,39 @@ fn try_apply_hit(
     defender.spirit = (defender.spirit + 6.0).min(100.0);
     defender.flash_timer = if armored_through { 0.08 } else if is_counter { 0.20 } else { 0.12 };
 
+    let mut rope_bounced = false;
     if !armored_through {
-        apply_pushback(defender, attacker, mv.knockback * if is_counter { 4.8 } else { 3.4 });
+        let at_left = defender.x <= RING_LEFT + 28.0 && attacker.facing < 0.0;
+        let at_right = defender.x >= RING_RIGHT - 28.0 && attacker.facing > 0.0;
+        if (at_left || at_right)
+            && mv.hit_type != HitType::Light
+            && !move_id.is_barrage()
+            && defender.combo_taken <= 4
+        {
+            // Iconic Hajime no Ippo Rope Bounce! Slams into ropes and rebounds for corner follow-up!
+            defender.vx = -attacker.facing * 185.0;
+            attacker.vx = -attacker.facing * 40.0;
+            rope_bounced = true;
+            events.push(CombatEvent::RopeBounce {
+                x: defender.x,
+                y: defender.y - 140.0,
+            });
+        } else {
+            apply_pushback(defender, attacker, mv.knockback * if is_counter { 4.8 } else { 3.4 });
+        }
     }
 
-    let total_hitstun_f = mv.hitstun_f + bonus_hitstun_f + if peeled_guard { 6 } else { 0 };
+    if is_counter && defender.move_phase == MovePhase::Active {
+        events.push(CombatEvent::CrossCounter {
+            x: (attacker.x + defender.x) * 0.5,
+            y: defender.y - 150.0,
+        });
+    }
+
+    let total_hitstun_f = mv.hitstun_f
+        + bonus_hitstun_f
+        + if peeled_guard { 6 } else { 0 }
+        + if rope_bounced { 10 } else { 0 };
     if !armored_through && !defender.current_move.map(|m| m.is_barrage()).unwrap_or(false) {
         defender.state = FighterState::Hitstun;
         defender.state_timer = total_hitstun_f as f32 * FRAME;
