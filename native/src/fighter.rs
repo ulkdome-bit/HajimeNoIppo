@@ -773,7 +773,9 @@ pub fn apply_pushback(defender: &mut Fighter, attacker: &mut Fighter, amount: f3
 }
 
 pub fn resolve_body_collision(a: &mut Fighter, b: &mut Fighter, prev_side: f32) {
-    if a.state == FighterState::Down || b.state == FighterState::Down {
+    let a_pass = a.state == FighterState::Weave && a.weave_is_pivot && a.state_timer > 4.0 * FRAME;
+    let b_pass = b.state == FighterState::Weave && b.weave_is_pivot && b.state_timer > 4.0 * FRAME;
+    if a.state == FighterState::Down || b.state == FighterState::Down || a_pass || b_pass {
         a.clamp_to_ring();
         b.clamp_to_ring();
         return;
