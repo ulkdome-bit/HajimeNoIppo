@@ -197,6 +197,9 @@ pub enum CombatEvent {
     Down { fighter_is_player: bool, name: &'static str, knockdowns: u32 },
     RopeBounce { x: f32, y: f32 },
     CrossCounter { x: f32, y: f32 },
+    Feint { x: f32, y: f32, fighter: &'static str },
+    SpiritStep { x: f32, y: f32, fighter: &'static str },
+    Stagger { x: f32, y: f32 },
     WhipCrack,
     TraitProc { x: f32, y: f32, label: &'static str, fighter_id: FighterId },
     FootStep { x: f32, y: f32, dir: f32, is_back: bool, is_player: bool },
@@ -456,13 +459,22 @@ impl Fighter {
     }
 
     pub fn start_weave(&mut self, dir: f32, is_cancel: bool, events: &mut Vec<CombatEvent>) -> bool {
-        // Guardrail 2: Heavy/Liver combo-extension weave-cancels cost 22 stamina (vs 12 normal)
+        // Heavy/Medium combo-extension weave-cancels:
+        // If Spirit >= 25%, automatically performs a SPIRIT STEP (-25% Spirit, 0 Stamina!)
+        // Otherwise falls back to standard 22 Stamina weave-cancel.
         let is_heavy_cancel = is_cancel
             && self
                 .current_move
                 .map(|m| get_move(m).hit_type != HitType::Light)
                 .unwrap_or(false);
-        let cost = if is_heavy_cancel { 22.0 } else { 12.0 };
+        let use_spirit_step = is_heavy_cancel && self.spirit >= 25.0;
+        let cost = if use_spirit_step {
+            0.0
+        } else if is_heavy_cancel {
+            22.0
+        } else {
+            12.0
+        };
         if (!self.can_act() && !is_cancel) || self.weave_cooldown > 0.0 || self.stamina < cost {
             return false;
         }
@@ -481,8 +493,18 @@ impl Fighter {
         self.connect_result = ConnectResult::None;
         self.flicker_chain = 0;
         self.armor_hits_left = 0;
-        self.stamina = (self.stamina - cost).max(0.0);
-        self.stamina_regen_delay = if is_heavy_cancel { 0.45 } else { 0.35 };
+        if use_spirit_step {
+            self.spirit = (self.spirit - 25.0).max(0.0);
+            self.cancel_flash_timer = 0.22;
+            events.push(CombatEvent::SpiritStep {
+                x: self.x,
+                y: self.y - 135.0,
+                fighter: self.config.short_name,
+            });
+        } else {
+            self.stamina = (self.stamina - cost).max(0.0);
+            self.stamina_regen_delay = if is_heavy_cancel { 0.45 } else { 0.35 };
+        }
         let is_forward = self.weave_dir * self.facing > 0.0;
         let base_burst = if is_forward {
             self.config.weave_fwd_burst
@@ -491,7 +513,8 @@ impl Fighter {
         };
         // Ippo's Engine Rev boosts forward Peek-a-Boo step-in speed by +18%!
         let engine_mult = if is_forward && self.engine_rev_timer > 0.0 { 1.18 } else { 1.0 };
-        let burst = base_burst * if is_heavy_cancel { 1.08 } else { 1.0 } * engine_mult;
+        let spirit_mult = if use_spirit_step { 1.12 } else { 1.0 };
+        let burst = base_burst * if is_heavy_cancel { 1.08 } else { 1.0 } * engine_mult * spirit_mult;
         self.vx = self.weave_dir * burst;
         events.push(CombatEvent::Weave);
         true
@@ -813,11 +836,42 @@ pub fn step_fighter(
                 }
                 if inp.weave && f.can_cancel_weave() {
                     let from = f.current_move.unwrap();
+                    let was_spirit_step = get_move(from).hit_type != HitType::Light && f.spirit >= 25.0;
                     let wdir = if inp.move_x != 0 { inp.move_x as f32 } else { f.facing };
                     if f.start_weave(wdir, true, events) {
-                        f.cancel_flash_timer = 0.12;
+                        f.cancel_flash_timer = if was_spirit_step { 0.22 } else { 0.12 };
+                        if was_spirit_step && opp.state == FighterState::Hitstun {
+                            // Spirit Step adds +4f bonus hitstun for expressive combo routes & resets!
+                            opp.state_timer += 4.0 * FRAME;
+                        }
                         consumed.1 = true;
                         events.push(CombatEvent::CancelWeave { fighter: f.config.short_name, from });
+                        return;
+                    }
+                }
+                // Boxing Feint: press Guard during frames 2..=7 of any Medium/Heavy startup!
+                if inp.guard && f.move_phase == MovePhase::Startup {
+                    let cur_id = f.current_move.unwrap();
+                    let mv = get_move(cur_id);
+                    let elapsed = mv.startup() - f.move_timer;
+                    if !cur_id.is_super()
+                        && mv.hit_type != HitType::Light
+                        && elapsed >= 2.0 * FRAME
+                        && elapsed <= 7.0 * FRAME
+                        && f.stamina >= 6.0
+                    {
+                        f.stamina = (f.stamina - 6.0).max(0.0);
+                        f.move_phase = MovePhase::Recovery;
+                        f.move_timer = 6.0 * FRAME;
+                        f.move_hit_applied = true;
+                        f.armor_hits_left = 0;
+                        f.cancel_flash_timer = 0.14;
+                        f.vx = -f.facing * 55.0;
+                        events.push(CombatEvent::Feint {
+                            x: f.x,
+                            y: f.y - 165.0,
+                            fighter: f.config.short_name,
+                        });
                         return;
                     }
                 }
@@ -1250,6 +1304,16 @@ fn try_apply_hit(
     defender.spirit = (defender.spirit + 6.0).min(100.0);
     defender.flash_timer = if armored_through { 0.08 } else if is_counter { 0.20 } else { 0.12 };
 
+    let heavy_stagger = is_counter && !armored_through && mv.hit_type != HitType::Light && !move_id.is_barrage();
+    if heavy_stagger {
+        bonus_hitstun_f += 8;
+        defender.hit_vibrate = 10.0;
+        events.push(CombatEvent::Stagger {
+            x: defender.x,
+            y: defender.y - 175.0,
+        });
+    }
+
     let mut rope_bounced = false;
     if !armored_through {
         let at_left = defender.x <= RING_LEFT + 28.0 && attacker.facing < 0.0;
@@ -1270,6 +1334,9 @@ fn try_apply_hit(
         } else {
             let clinch_mult = if attacker.config.id == FighterId::Takamura && move_id == MoveId::Clinch {
                 5.6
+            } else if heavy_stagger {
+                // Keep staggered opponent close for cash-out OR reset mixup!
+                2.4
             } else if is_counter {
                 4.8
             } else {

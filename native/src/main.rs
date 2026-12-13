@@ -854,6 +854,24 @@ impl GameApp {
                     self.spawn_star(x, y, 64.0, CRIMSON);
                     self.spawn_popup(x, y - 56.0, "クロスカウンター!!", "CROSS COUNTER!!", CRIMSON, 1.55);
                 }
+                CombatEvent::Feint { x, y, fighter } => {
+                    self.audio.play_whoosh(true);
+                    self.spawn_popup(x, y, "フェイント!", "FEINT!", Color::new(0.85, 0.90, 0.98, 1.0), 0.92);
+                    self.logger.log_event("FEINT", fighter.to_string());
+                }
+                CombatEvent::SpiritStep { x, y, fighter } => {
+                    self.audio.play_trait_proc(true);
+                    self.spawn_star(x, y, 40.0, GOLD);
+                    self.spawn_popup(x, y - 30.0, "闘気ステップ!!", "SPIRIT STEP (-25%)", GOLD, 1.25);
+                    self.logger.log_event("SPIRIT_STEP", fighter.to_string());
+                }
+                CombatEvent::Stagger { x, y } => {
+                    self.shake = self.shake.max(10.0);
+                    self.cam_punch_zoom = self.cam_punch_zoom.max(1.10);
+                    self.cam_punch_timer = self.cam_punch_timer.max(0.28);
+                    self.spawn_star(x, y, 48.0, GOLD);
+                    self.spawn_popup(x, y - 40.0, "よろめき!!", "STAGGER!!", GOLD, 1.35);
+                }
                 CombatEvent::WhipCrack => {
                     self.audio.play_whip_crack();
                 }
