@@ -650,21 +650,30 @@ pub fn apply_pushback(defender: &mut Fighter, attacker: &mut Fighter, amount: f3
     }
 }
 
-pub fn resolve_body_collision(a: &mut Fighter, b: &mut Fighter) {
+pub fn resolve_body_collision(a: &mut Fighter, b: &mut Fighter, prev_side: f32) {
     if a.state == FighterState::Down || b.state == FighterState::Down {
+        a.clamp_to_ring();
+        b.clamp_to_ring();
         return;
     }
     let min_sep = 70.0;
-    let diff = a.x - b.x;
-    let abs_diff = diff.abs();
-    if abs_diff < min_sep {
-        let push = (min_sep - abs_diff) * 0.5;
-        let dir = if diff >= 0.0 { 1.0 } else { -1.0 };
-        a.x += dir * push;
-        b.x -= dir * push;
+    let signed = (a.x - b.x) * prev_side;
+    if signed < min_sep {
+        let overlap = min_sep - signed;
+        a.x += prev_side * (overlap * 0.5);
+        b.x -= prev_side * (overlap * 0.5);
     }
     a.clamp_to_ring();
     b.clamp_to_ring();
+    // If one fighter is pinned against a corner rope, push the other out to full min_sep
+    let post_signed = (a.x - b.x) * prev_side;
+    if post_signed < min_sep {
+        if b.x <= RING_LEFT + 0.5 || b.x >= RING_RIGHT - 0.5 {
+            a.x = (b.x + prev_side * min_sep).clamp(RING_LEFT, RING_RIGHT);
+        } else {
+            b.x = (a.x - prev_side * min_sep).clamp(RING_LEFT, RING_RIGHT);
+        }
+    }
 }
 
 pub fn step_fighter(
@@ -676,6 +685,15 @@ pub fn step_fighter(
     events: &mut Vec<CombatEvent>,
 ) {
     f.tick_timers(dt, opp.x);
+    let prev_side = if f.x < opp.x {
+        -1.0
+    } else if f.x > opp.x {
+        1.0
+    } else if f.facing >= 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
 
     match f.state {
         FighterState::Down => {
@@ -692,7 +710,7 @@ pub fn step_fighter(
             f.state_timer -= dt;
             f.vx *= 0.02_f32.powf(dt);
             f.x += f.vx * dt;
-            f.clamp_to_ring();
+            resolve_body_collision(f, opp, prev_side);
             if f.state_timer <= 0.0 {
                 f.state = FighterState::Idle;
                 f.combo_taken = 0;
@@ -705,7 +723,7 @@ pub fn step_fighter(
             f.state_timer -= dt;
             f.vx *= 0.03_f32.powf(dt);
             f.x += f.vx * dt;
-            f.clamp_to_ring();
+            resolve_body_collision(f, opp, prev_side);
             if f.state_timer <= 0.0 {
                 if let Some(i) = input {
                     if i.guard {
@@ -762,7 +780,7 @@ pub fn step_fighter(
             f.state_timer -= dt;
             f.vx *= 0.14_f32.powf(dt);
             f.x += f.vx * dt;
-            f.clamp_to_ring();
+            resolve_body_collision(f, opp, prev_side);
             if f.state_timer <= 0.0 {
                 f.state = FighterState::Idle;
                 f.weave_slipped = false;
@@ -867,7 +885,7 @@ pub fn step_fighter(
             }
 
             f.x += f.vx * dt;
-            resolve_body_collision(f, opp);
+            resolve_body_collision(f, opp, prev_side);
             return;
         }
         FighterState::Idle | FighterState::Walk | FighterState::Guard => {}
@@ -938,7 +956,7 @@ pub fn step_fighter(
     }
 
     f.x += f.vx * dt;
-    resolve_body_collision(f, opp);
+    resolve_body_collision(f, opp, prev_side);
 }
 
 /// Extended limb/stance hurtbox during active & recovery frames so long-range
