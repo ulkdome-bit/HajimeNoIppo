@@ -854,6 +854,16 @@ impl GameApp {
                     self.spawn_star(x, y, 64.0, CRIMSON);
                     self.spawn_popup(x, y - 56.0, "クロスカウンター!!", "CROSS COUNTER!!", CRIMSON, 1.55);
                 }
+                CombatEvent::WhipCrack => {
+                    self.audio.play_whip_crack();
+                }
+                CombatEvent::TraitProc { x, y, label, fighter_id } => {
+                    let col = fighter_config_by_id(fighter_id, true).accent;
+                    let high = matches!(fighter_id, FighterId::Miyata | FighterId::Volg | FighterId::Ippo);
+                    self.audio.play_trait_proc(high);
+                    self.spawn_star(x, y, 30.0, col);
+                    self.spawn_popup(x, y - 16.0, label, "", col, 1.15);
+                }
                 CombatEvent::FootStep { x, y, dir, is_back, is_player } => {
                     self.spawn_dust(x, y, dir);
                     if is_player {
@@ -1951,7 +1961,7 @@ impl GameApp {
                             break;
                         }
                     }
-                    if Self::pt_in(mx, my, 430.0, 476.0, 240.0, 44.0) {
+                    if Self::pt_in(mx, my, 430.0, 496.0, 240.0, 42.0) {
                         if self.menu_idx != 6 {
                             self.menu_idx = 6;
                             self.audio.play_step(false);
@@ -2749,14 +2759,27 @@ impl GameApp {
             }
         }
 
-        // Fighting Spirit Aura when 100% Spirit or < 25% HP!
-        if f.state != FighterState::Down && (f.spirit >= 100.0 || f.hp / f.max_hp <= 0.25) {
-            let aura_col = if f.spirit >= 100.0 { f.config.accent } else { CRIMSON };
+        // Fighting Spirit & Signature Trait Aura!
+        let trait_aura = f.engine_rev_timer > 0.0 || f.is_bloodlust() || f.armor_hits_left > 0;
+        if f.state != FighterState::Down
+            && (f.spirit >= 100.0 || f.hp / f.max_hp <= 0.25 || trait_aura)
+        {
+            let aura_col = if f.engine_rev_timer > 0.0 {
+                Color::new(0.25, 0.85, 1.0, 1.0) // Ippo Jet-Engine Cyan Steam
+            } else if f.is_bloodlust() {
+                Color::new(0.98, 0.22, 0.08, 1.0) // Sendo Tiger Bloodlust Flame
+            } else if f.armor_hits_left > 0 {
+                GOLD // Takamura Champion Armor Gold
+            } else if f.spirit >= 100.0 {
+                f.config.accent
+            } else {
+                CRIMSON
+            };
             for i in 0..7 {
-                let phase = self.sim_time * 8.0 + i as f32 * 1.3;
+                let phase = self.sim_time * 8.5 + i as f32 * 1.3;
                 let rise = (phase.fract()) * 165.0;
                 let ox = ((i as f32 - 3.0) * 16.0) + (phase * 2.0).sin() * 6.0;
-                let a = (1.0 - rise / 165.0) * 0.65;
+                let a = (1.0 - rise / 165.0) * 0.68;
                 draw_line(
                     rx + ox,
                     f.y - rise,
@@ -3127,7 +3150,8 @@ impl GameApp {
         let sx = if align_right { bar_x + (bar_w - sw) } else { bar_x };
         draw_rectangle(sx, st_y, sw, 9.0, GOLD);
 
-        // Spirit / Dempsey Roll gauge (player)
+        // Spirit / Dempsey Roll gauge (player) + Signature Trait Badge (both sides)
+        let (trait_lbl, trait_hot) = f.active_trait_badge();
         if !align_right {
             let sp_y = st_y + 14.0;
             let sp_w = bar_w * 0.62;
@@ -3142,6 +3166,22 @@ impl GameApp {
                 format!("SPIRIT {}%", f.spirit as i32)
             };
             self.txt(&lbl, bar_x + sp_w + 8.0, sp_y + 12.0, 16.0, if ready { GOLD } else { PAPER });
+            self.txt(
+                trait_lbl,
+                bar_x,
+                sp_y + 29.0,
+                14.0,
+                if trait_hot { GOLD } else { Color::new(0.76, 0.78, 0.84, 0.9) },
+            );
+        } else {
+            let tw = trait_lbl.len() as f32 * 8.2;
+            self.txt(
+                trait_lbl,
+                bar_x + bar_w - tw,
+                st_y + 26.0,
+                14.0,
+                if trait_hot { GOLD } else { Color::new(0.76, 0.78, 0.84, 0.9) },
+            );
         }
     }
 
@@ -3518,8 +3558,16 @@ impl GameApp {
             self.txt(&format!("HP:{} SPD:{}", cfg.max_hp as i32, cfg.speed as i32), cx + 130.0, cy + 144.0, 15.0, INK);
         }
 
+        if self.menu_idx < ALL_FIGHTER_IDS.len() {
+            let sel_cfg = fighter_config_by_id(ALL_FIGHTER_IDS[self.menu_idx], self.select_step == 0);
+            draw_rectangle(86.0, 456.0, 928.0, 32.0, Color::new(0.08, 0.08, 0.11, 0.94));
+            draw_rectangle_lines(86.0, 456.0, 928.0, 32.0, 2.0, sel_cfg.accent);
+            let banner = format!("TRAIT [{}]: {}", sel_cfg.trait_name, sel_cfg.trait_desc);
+            self.txt(&banner, 102.0, 478.0, 16.0, GOLD);
+        }
+
         let back_lbl = if self.select_step == 1 { "BACK TO BOXER" } else { "BACK" };
-        self.draw_menu_button(430.0, 476.0, 240.0, 44.0, back_lbl, self.menu_idx == 6, false);
+        self.draw_menu_button(430.0, 496.0, 240.0, 42.0, back_lbl, self.menu_idx == 6, false);
     }
 
     fn draw_intro_overlay(&self) {

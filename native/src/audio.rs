@@ -344,4 +344,39 @@ impl AudioEngine {
         }
         self.play_samples(out);
     }
+
+    pub fn play_whip_crack(&mut self) {
+        let dur = 0.095;
+        let len = (SAMPLE_RATE as f32 * dur) as usize;
+        let mut out = Vec::with_capacity(len);
+        let mut phase = 0.0f32;
+        for i in 0..len {
+            let t = i as f32 / len as f32;
+            let freq = 2200.0 * (0.18_f32).powf(t);
+            phase += 2.0 * std::f32::consts::PI * freq / SAMPLE_RATE as f32;
+            let snap = if t < 0.18 { self.next_noise() * 0.34 } else { self.next_noise() * 0.09 };
+            let env = (1.0 - t).powf(2.4);
+            out.push((phase.sin() * 0.18 * env + snap * env).clamp(-0.85, 0.85));
+        }
+        self.play_samples(out);
+    }
+
+    pub fn play_trait_proc(&mut self, high_pitch: bool) {
+        let dur = 0.16;
+        let len = (SAMPLE_RATE as f32 * dur) as usize;
+        let mut out = Vec::with_capacity(len);
+        let mut ph1 = 0.0f32;
+        let mut ph2 = 0.0f32;
+        let base = if high_pitch { 740.0 } else { 420.0 };
+        for i in 0..len {
+            let t = i as f32 / len as f32;
+            let f1 = base * (1.0 + t * 0.45);
+            let f2 = f1 * 1.5;
+            ph1 += 2.0 * std::f32::consts::PI * f1 / SAMPLE_RATE as f32;
+            ph2 += 2.0 * std::f32::consts::PI * f2 / SAMPLE_RATE as f32;
+            let env = (t * 18.0).min(1.0) * (1.0 - t).powf(1.8);
+            out.push(((ph1.sin() * 0.16 + ph2.sin() * 0.10) * env).clamp(-0.8, 0.8));
+        }
+        self.play_samples(out);
+    }
 }

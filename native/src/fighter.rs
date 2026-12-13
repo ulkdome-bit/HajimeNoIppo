@@ -197,6 +197,8 @@ pub enum CombatEvent {
     Down { fighter_is_player: bool, name: &'static str, knockdowns: u32 },
     RopeBounce { x: f32, y: f32 },
     CrossCounter { x: f32, y: f32 },
+    WhipCrack,
+    TraitProc { x: f32, y: f32, label: &'static str, fighter_id: FighterId },
     FootStep { x: f32, y: f32, dir: f32, is_back: bool, is_player: bool },
     Whiff { x: f32, y: f32, dir: f32, is_body: bool },
 }
@@ -251,6 +253,10 @@ pub struct Fighter {
     pub cut_in_cooldown: f32,
     pub guard_crushed: bool,
     pub guard_low: bool,
+    pub engine_rev_timer: f32,
+    pub flicker_chain: u8,
+    pub armor_hits_left: u8,
+    pub guard_just_timer: f32,
 
     pub frame_history: Vec<FrameTickTag>,
     pub stats: MatchStats,
@@ -301,8 +307,57 @@ impl Fighter {
             cut_in_cooldown: 0.0,
             guard_crushed: false,
             guard_low: false,
+            engine_rev_timer: 0.0,
+            flicker_chain: 0,
+            armor_hits_left: 0,
+            guard_just_timer: 0.0,
             frame_history: Vec::with_capacity(64),
             stats: MatchStats::default(),
+        }
+    }
+
+    pub fn is_bloodlust(&self) -> bool {
+        self.config.id == FighterId::Sendo && self.hp > 0.0 && self.hp <= self.max_hp * 0.40
+    }
+
+    pub fn active_trait_badge(&self) -> (&'static str, bool) {
+        match self.config.id {
+            FighterId::Ippo => {
+                if self.engine_rev_timer > 0.0 {
+                    ("ENGINE REV!!", true)
+                } else {
+                    ("PEEK-A-BOO", false)
+                }
+            }
+            FighterId::Miyata => ("JOLT 1.75x", self.spirit >= 50.0),
+            FighterId::Mashiba => {
+                if self.flicker_chain >= 2 {
+                    ("FLICKER CHAIN!!", true)
+                } else {
+                    ("FLICKER x3", false)
+                }
+            }
+            FighterId::Sendo => {
+                if self.is_bloodlust() {
+                    ("TIGER BLOODLUST!!", true)
+                } else {
+                    ("GUARD CRUSH 1.5x", false)
+                }
+            }
+            FighterId::Volg => {
+                if self.guard_just_timer > 0.0 {
+                    ("PRECISION!!", true)
+                } else {
+                    ("WHITE FANG TRAP", false)
+                }
+            }
+            FighterId::Takamura => {
+                if self.armor_hits_left > 0 {
+                    ("2-HIT ARMOR!!", true)
+                } else {
+                    ("CHAMPION MIGHT", false)
+                }
+            }
         }
     }
 
@@ -319,6 +374,10 @@ impl Fighter {
         self.state_timer = 0.0;
         self.guard_crushed = false;
         self.guard_low = false;
+        self.engine_rev_timer = 0.0;
+        self.flicker_chain = 0;
+        self.armor_hits_left = 0;
+        self.guard_just_timer = 0.0;
         self.weave_slipped = false;
         self.current_move = None;
         self.move_phase = MovePhase::None;
@@ -350,6 +409,13 @@ impl Fighter {
         if !mv.cancels_into.contains(&next) {
             return false;
         }
+        // Mashiba's Reaper Flicker Chain: up to 3 consecutive Flickers!
+        if matches!(cur, MoveId::FlickerJab | MoveId::LowFlicker)
+            && matches!(next, MoveId::FlickerJab | MoveId::LowFlicker)
+            && self.flicker_chain >= 3
+        {
+            return false;
+        }
         if self.connect_result == ConnectResult::Block && !mv.cancel_on_block {
             return false;
         }
@@ -373,9 +439,9 @@ impl Fighter {
         if self.state != FighterState::Weave {
             return false;
         }
-        // Weave lasts 15f: cancelable from frame 7+ (<= 9f left),
-        // or frame 4+ (<= 11f left) after a clean SLIP!
-        let max_rem = if self.weave_slipped { 11.0 * FRAME } else { 9.0 * FRAME };
+        let dur_f = self.config.weave_dur_f;
+        let cancel_start = if self.weave_slipped { 4.0 } else { 6.5 };
+        let max_rem = (dur_f - cancel_start).max(3.0) * FRAME;
         self.state_timer <= max_rem
     }
 
@@ -391,24 +457,31 @@ impl Fighter {
             return false;
         }
         self.state = FighterState::Weave;
-        self.state_timer = 15.0 * FRAME;
-        self.invuln_timer = if is_heavy_cancel { 6.0 * FRAME } else { 12.0 * FRAME };
-        self.weave_cooldown = 26.0 * FRAME;
+        self.state_timer = self.config.weave_dur_f * FRAME;
+        self.invuln_timer = if is_heavy_cancel {
+            (self.config.weave_invuln_f * 0.5).max(5.0) * FRAME
+        } else {
+            self.config.weave_invuln_f * FRAME
+        };
+        self.weave_cooldown = (self.config.weave_dur_f + 11.0) * FRAME;
         self.weave_dir = if dir != 0.0 { dir } else { self.facing };
         self.weave_slipped = false;
         self.current_move = None;
         self.move_phase = MovePhase::None;
         self.connect_result = ConnectResult::None;
+        self.flicker_chain = 0;
+        self.armor_hits_left = 0;
         self.stamina = (self.stamina - cost).max(0.0);
         self.stamina_regen_delay = if is_heavy_cancel { 0.45 } else { 0.35 };
         let is_forward = self.weave_dir * self.facing > 0.0;
-        let burst = if is_heavy_cancel {
-            if is_forward { 610.0 } else { 520.0 }
-        } else if is_forward {
-            560.0
+        let base_burst = if is_forward {
+            self.config.weave_fwd_burst
         } else {
-            500.0
+            self.config.weave_back_burst
         };
+        // Ippo's Engine Rev boosts forward Peek-a-Boo step-in speed by +18%!
+        let engine_mult = if is_forward && self.engine_rev_timer > 0.0 { 1.18 } else { 1.0 };
+        let burst = base_burst * if is_heavy_cancel { 1.08 } else { 1.0 } * engine_mult;
         self.vx = self.weave_dir * burst;
         events.push(CombatEvent::Weave);
         true
@@ -438,17 +511,45 @@ impl Fighter {
             }
             self.stamina = (self.stamina - mv.stamina_cost).max(0.0);
             self.stamina_regen_delay = 0.40;
-            events.push(CombatEvent::Whoosh { fast: matches!(move_id, MoveId::Jab | MoveId::FlickerJab) });
+            if matches!(move_id, MoveId::FlickerJab | MoveId::LowFlicker) {
+                events.push(CombatEvent::WhipCrack);
+            } else {
+                events.push(CombatEvent::Whoosh { fast: matches!(move_id, MoveId::Jab | MoveId::BodyJab) });
+            }
             if mv.cut_in && self.cut_in_cooldown <= 0.0 {
                 self.cut_in_cooldown = 6.0;
                 events.push(CombatEvent::CutIn { fighter: self.config, title: mv.name, duration: 0.46 });
             }
         }
 
+        // Mashiba Flicker chain tracking
+        if matches!(move_id, MoveId::FlickerJab | MoveId::LowFlicker) {
+            self.flicker_chain = if is_cancel { self.flicker_chain.saturating_add(1) } else { 1 };
+        } else {
+            self.flicker_chain = 0;
+        }
+
+        // Takamura Champion Might: 2-hit armor on ChampCross!
+        self.armor_hits_left = if mv.light_armor {
+            if self.config.id == FighterId::Takamura && move_id == MoveId::ChampCross {
+                2
+            } else {
+                1
+            }
+        } else {
+            0
+        };
+
+        // Sendo Tiger Bloodlust (<40% HP): Smash startup is 2 frames faster!
+        let mut startup_s = mv.startup();
+        if self.is_bloodlust() && matches!(move_id, MoveId::Smash | MoveId::TigerSmash) {
+            startup_s = (startup_s - 2.0 * FRAME).max(4.0 * FRAME);
+        }
+
         self.state = FighterState::Attack;
         self.current_move = Some(move_id);
         self.move_phase = MovePhase::Startup;
-        self.move_timer = mv.startup();
+        self.move_timer = startup_s;
         self.move_hit_applied = false;
         self.connect_result = ConnectResult::None;
         self.dempsey_hit_timer = 0.0;
@@ -489,6 +590,8 @@ impl Fighter {
         self.cancel_flash_timer = (self.cancel_flash_timer - dt).max(0.0);
         self.stamina_regen_delay = (self.stamina_regen_delay - dt).max(0.0);
         self.cut_in_cooldown = (self.cut_in_cooldown - dt).max(0.0);
+        self.engine_rev_timer = (self.engine_rev_timer - dt).max(0.0);
+        self.guard_just_timer = (self.guard_just_timer - dt).max(0.0);
         self.hit_vibrate = (self.hit_vibrate - dt * 28.0).max(0.0);
 
         if self.hp_trail_delay > 0.0 {
@@ -516,7 +619,8 @@ impl Fighter {
         if self.stamina_regen_delay <= 0.0
             && !matches!(self.state, FighterState::Attack | FighterState::Down)
         {
-            let rate = if self.is_guarding() { 11.0 } else { 26.0 };
+            let base_rate = if self.is_guarding() { 11.0 } else { 26.0 };
+            let rate = base_rate * self.config.stamina_regen_mult;
             self.stamina = (self.stamina + rate * dt).min(self.max_stamina);
         }
 
@@ -743,6 +847,8 @@ pub fn step_fighter(
                         f.current_move = None;
                         f.move_phase = MovePhase::None;
                         f.connect_result = ConnectResult::None;
+                        f.flicker_chain = 0;
+                        f.armor_hits_left = 0;
                         f.vx = 0.0;
                     }
                 }
@@ -777,6 +883,10 @@ pub fn step_fighter(
             }
         }
         if inp.guard {
+            if f.state != FighterState::Guard {
+                // 6-frame Precision Guard window when first raising guard (Volg trait!)
+                f.guard_just_timer = 6.0 * FRAME;
+            }
             f.state = FighterState::Guard;
             f.guard_low = inp.down;
             f.vx *= 0.001_f32.powf(dt);
@@ -822,20 +932,21 @@ pub fn step_fighter(
 /// Extended limb/stance hurtbox during active & recovery frames so long-range
 /// pokes (especially Mashiba's Flicker Jab & Chopping Right) can be cleanly counter-hit / whiff-punished.
 pub fn hurtbox_extension(defender: &Fighter) -> f32 {
+    let body_bonus = if defender.config.id == FighterId::Takamura { 10.0 } else { 0.0 };
     if defender.state == FighterState::Attack
         && matches!(defender.move_phase, MovePhase::Active | MovePhase::Recovery)
     {
-        match defender.current_move {
+        body_bonus + match defender.current_move {
             Some(MoveId::FlickerJab) => 28.0,
             Some(MoveId::LowFlicker | MoveId::ReaperBarrage) => 24.0,
             Some(MoveId::ChoppingRight) => 22.0,
             Some(MoveId::RedLightning) => 18.0,
-            Some(MoveId::JoltCounter | MoveId::Gazelle | MoveId::Smash | MoveId::TigerSmash) => 16.0,
-            Some(MoveId::WhipUpper) => 14.0,
+            Some(MoveId::JoltCounter | MoveId::Gazelle | MoveId::Smash | MoveId::TigerSmash | MoveId::ChampCross) => 16.0,
+            Some(MoveId::WhipUpper | MoveId::WolfUpper | MoveId::WhiteFang) => 14.0,
             _ => 10.0,
         }
     } else {
-        0.0
+        body_bonus
     }
 }
 
@@ -867,18 +978,28 @@ fn try_apply_hit(
                 defender: defender.config.short_name,
                 avoided: move_id,
             });
+            // Ippo Trait: Peek-a-Boo Engine Rev on clean weave slip!
+            if defender.config.id == FighterId::Ippo {
+                defender.engine_rev_timer = 3.2;
+                events.push(CombatEvent::TraitProc {
+                    x: defender.x,
+                    y: defender.y - 210.0,
+                    label: "ENGINE REV!!",
+                    fighter_id: FighterId::Ippo,
+                });
+            }
         }
         return true;
     }
 
-    // Check Smash light-armor BEFORE counter flag!
-    let def_move = defender.current_move.map(get_move);
-    let armored_through = def_move
-        .map(|dm| dm.light_armor)
-        .unwrap_or(false)
+    // Check Smash / ChampCross light-armor BEFORE counter flag!
+    let armored_through = defender.armor_hits_left > 0
         && defender.state == FighterState::Attack
         && defender.move_phase == MovePhase::Startup
         && mv.hit_type == HitType::Light;
+    if armored_through {
+        defender.armor_hits_left = defender.armor_hits_left.saturating_sub(1);
+    }
 
     let is_counter = !armored_through
         && defender.state == FighterState::Attack
@@ -913,10 +1034,52 @@ fn try_apply_hit(
 
     if is_blocked {
         attacker.connect_result = ConnectResult::Block;
-        let chip = (mv.guard_damage * 0.35 * low_stamina_pen).round().max(1.0);
+
+        // Volg Trait: Precision Guard (blocking within 6f of raising guard)
+        let precision_guard = defender.config.id == FighterId::Volg && defender.guard_just_timer > 0.0;
+        if precision_guard {
+            defender.guard_just_timer = 0.0;
+            defender.stamina = (defender.stamina + 18.0).min(defender.max_stamina);
+            defender.spirit = (defender.spirit + 14.0).min(100.0);
+            defender.guard_flash_timer = 0.22;
+            defender.state = FighterState::Blockstun;
+            let red_blockstun_f = (mv.blockstun_f - 4).max(4);
+            defender.state_timer = red_blockstun_f as f32 * FRAME;
+            apply_pushback(defender, attacker, mv.knockback * 1.6);
+            events.push(CombatEvent::TraitProc {
+                x: defender.x,
+                y: defender.y - 195.0,
+                label: "PRECISION GUARD!!",
+                fighter_id: FighterId::Volg,
+            });
+            events.push(CombatEvent::Block {
+                x: defender.x - defender.facing * 22.0,
+                y: defender.y - 135.0,
+                dir: attacker.facing,
+                attacker: attacker.config.short_name,
+                is_player_atk: attacker.is_player,
+                mv: move_id,
+                chip: 0,
+                adv_f: red_blockstun_f - atk_rem_f,
+            });
+            return true;
+        }
+
+        // Sendo Trait: 1.5x Guard Crush & boosted chip on heavies
+        let sendo_heavy = attacker.config.id == FighterId::Sendo && mv.hit_type != HitType::Light;
+        let mashiba_flicker = attacker.config.id == FighterId::Mashiba
+            && matches!(move_id, MoveId::FlickerJab | MoveId::LowFlicker);
+        let guard_dmg_mult = if sendo_heavy { 1.5 } else { 1.0 };
+        let bonus_guard_dmg = if mashiba_flicker { 2.5 } else { 0.0 };
+        let mut chip = (mv.guard_damage * 0.35 * low_stamina_pen * if sendo_heavy { 1.6 } else { 1.0 })
+            .round()
+            .max(1.0);
+        if sendo_heavy {
+            chip = chip.max(3.0);
+        }
         defender.hp = (defender.hp - chip).max(1.0);
         defender.hp_trail_delay = defender.hp_trail_delay.max(0.25);
-        defender.stamina = (defender.stamina - mv.guard_damage * 1.05).max(0.0);
+        defender.stamina = (defender.stamina - (mv.guard_damage * 1.05 * guard_dmg_mult + bonus_guard_dmg)).max(0.0);
         defender.guard_flash_timer = 0.14;
         defender.hit_vibrate = 3.5;
 
@@ -944,7 +1107,15 @@ fn try_apply_hit(
 
         defender.state = FighterState::Blockstun;
         defender.state_timer = mv.blockstun();
-        apply_pushback(defender, attacker, mv.knockback * 2.5);
+        // Ippo Peek-a-Boo takes less block pushback; Mashiba Flicker pushes foes farther away!
+        let mut push_mult = 2.5;
+        if defender.config.id == FighterId::Ippo {
+            push_mult *= 0.68;
+        }
+        if mashiba_flicker {
+            push_mult *= 1.35;
+        }
+        apply_pushback(defender, attacker, mv.knockback * push_mult);
         defender.spirit = (defender.spirit + 6.0).min(100.0);
         attacker.spirit = (attacker.spirit + 3.0).min(100.0);
         events.push(CombatEvent::Block {
@@ -975,15 +1146,52 @@ fn try_apply_hit(
 
     let scale_idx = ((defender.combo_taken as usize).saturating_sub(1)).min(COMBO_SCALING.len() - 1);
     let mut dmg = mv.damage * low_stamina_pen * COMBO_SCALING[scale_idx];
+    // Ippo Engine Rev: +15% damage on heavy/super punches!
+    if attacker.config.id == FighterId::Ippo && attacker.engine_rev_timer > 0.0 && mv.hit_type != HitType::Light {
+        dmg *= 1.15;
+    }
+    // Sendo Tiger Bloodlust (<40% HP): +12% damage on all attacks!
+    if attacker.is_bloodlust() {
+        dmg *= 1.12;
+    }
     let mut bonus_hitstun_f = 0;
 
     if armored_through {
         dmg = (dmg * 0.6).round().max(1.0);
+        if defender.config.id == FighterId::Takamura {
+            events.push(CombatEvent::TraitProc {
+                x: defender.x,
+                y: defender.y - 195.0,
+                label: "CHAMP ARMOR!!",
+                fighter_id: FighterId::Takamura,
+            });
+        }
     } else if is_counter {
-        let mult = if mv.hit_type == HitType::Counter { 1.65 } else { 1.5 };
+        let mult = if attacker.config.id == FighterId::Miyata {
+            1.75
+        } else if mv.hit_type == HitType::Counter {
+            1.65
+        } else {
+            1.5
+        };
         dmg = (dmg * mult).round();
-        bonus_hitstun_f = if mv.hit_type == HitType::Counter { 8 } else { 6 };
+        bonus_hitstun_f = if mv.hit_type == HitType::Counter || attacker.config.id == FighterId::Miyata {
+            8
+        } else {
+            6
+        };
         attacker.stats.counters += 1;
+        // Miyata Trait: Lightning Jolt refunds +25 Stamina & +20 Spirit on Counter!
+        if attacker.config.id == FighterId::Miyata {
+            attacker.stamina = (attacker.stamina + 25.0).min(attacker.max_stamina);
+            attacker.spirit = (attacker.spirit + 20.0).min(100.0);
+            events.push(CombatEvent::TraitProc {
+                x: attacker.x,
+                y: attacker.y - 195.0,
+                label: "LIGHTNING JOLT!!",
+                fighter_id: FighterId::Miyata,
+            });
+        }
     } else if is_punish {
         dmg = (dmg * 1.25).round();
         bonus_hitstun_f = 4;
@@ -1029,7 +1237,14 @@ fn try_apply_hit(
                 y: defender.y - 140.0,
             });
         } else {
-            apply_pushback(defender, attacker, mv.knockback * if is_counter { 4.8 } else { 3.4 });
+            let clinch_mult = if attacker.config.id == FighterId::Takamura && move_id == MoveId::Clinch {
+                5.6
+            } else if is_counter {
+                4.8
+            } else {
+                3.4
+            };
+            apply_pushback(defender, attacker, mv.knockback * clinch_mult);
         }
     }
 
