@@ -440,6 +440,13 @@ impl Fighter {
         {
             return false;
         }
+        // Standard 2-hit Light Hit-Confirm Chain (Jab -> Jab/BodyJab, capped at 2 lights!)
+        if matches!(cur, MoveId::Jab | MoveId::BodyJab)
+            && matches!(next, MoveId::Jab | MoveId::BodyJab)
+            && self.flicker_chain >= 2
+        {
+            return false;
+        }
         // Asymmetric character cancel guardrails (prevents infinites & keeps each boxer unique!):
         if cur == MoveId::Clinch && next == MoveId::HawkBody && self.config.id != FighterId::Takamura {
             return false;
@@ -595,8 +602,8 @@ impl Fighter {
             }
         }
 
-        // Mashiba Flicker chain tracking
-        if matches!(move_id, MoveId::FlickerJab | MoveId::LowFlicker) {
+        // Light chain tracking (Mashiba 3x Flicker, all other boxers 2x Jab/BodyJab hit-confirm!)
+        if matches!(move_id, MoveId::FlickerJab | MoveId::LowFlicker | MoveId::Jab | MoveId::BodyJab) {
             self.flicker_chain = if is_cancel { self.flicker_chain.saturating_add(1) } else { 1 };
         } else {
             self.flicker_chain = 0;

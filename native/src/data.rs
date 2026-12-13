@@ -177,12 +177,13 @@ pub fn get_move(id: MoveId) -> MoveData {
     match id {
         MoveId::Jab => MoveData {
             id, name: "JAB", startup_f: 5, active_f: 4, recovery_f: 8,
-            hitstun_f: 15, blockstun_f: 11, hitstop_f: 3, blockstop_f: 2,
+            hitstun_f: 15, blockstun_f: 11, hitstop_f: 5, blockstop_f: 4,
             range: 124.0, damage: 8.0, guard_damage: 4.0, stamina_cost: 7.0,
             knockback: 22.0, hit_type: HitType::Light, spirit_gain: 7.0,
             jp_sfx: "シュッ!", sfx_sub: "JAB!", height: MoveHeight::Mid, is_body: false, lunge: 14.0, cut_in: false,
             light_armor: false, cancel_on_block: true,
             cancels_into: &[
+                MoveId::Jab, MoveId::BodyJab,
                 MoveId::Liver, MoveId::BodyCounter, MoveId::TigerBody,
                 MoveId::WolfUpper, MoveId::HawkBody,
                 MoveId::JoltCounter, MoveId::RedLightning,
@@ -192,12 +193,13 @@ pub fn get_move(id: MoveId) -> MoveData {
         },
         MoveId::BodyJab => MoveData {
             id, name: "BODY JAB", startup_f: 6, active_f: 4, recovery_f: 9,
-            hitstun_f: 16, blockstun_f: 11, hitstop_f: 3, blockstop_f: 2,
+            hitstun_f: 16, blockstun_f: 11, hitstop_f: 5, blockstop_f: 4,
             range: 114.0, damage: 7.0, guard_damage: 5.0, stamina_cost: 7.0,
             knockback: 18.0, hit_type: HitType::Light, spirit_gain: 7.0,
             jp_sfx: "ボッ!", sfx_sub: "BODY JAB!", height: MoveHeight::Body, is_body: true, lunge: 16.0, cut_in: false,
             light_armor: false, cancel_on_block: true,
             cancels_into: &[
+                MoveId::Jab,
                 MoveId::Liver, MoveId::BodyCounter, MoveId::TigerBody,
                 MoveId::WolfUpper, MoveId::HawkBody,
                 MoveId::Gazelle, MoveId::JoltCounter, MoveId::Smash,
@@ -282,7 +284,7 @@ pub fn get_move(id: MoveId) -> MoveData {
         },
         MoveId::FlickerJab => MoveData {
             id, name: "FLICKER JAB", startup_f: 8, active_f: 5, recovery_f: 12,
-            hitstun_f: 22, blockstun_f: 12, hitstop_f: 3, blockstop_f: 2,
+            hitstun_f: 22, blockstun_f: 12, hitstop_f: 5, blockstop_f: 4,
             range: 184.0, damage: 10.0, guard_damage: 6.0, stamina_cost: 11.0,
             knockback: 16.0, hit_type: HitType::Light, spirit_gain: 8.0,
             jp_sfx: "ビシィッ!", sfx_sub: "FLICKER!", height: MoveHeight::Mid, is_body: false, lunge: 14.0, cut_in: false,
@@ -293,7 +295,7 @@ pub fn get_move(id: MoveId) -> MoveData {
         },
         MoveId::LowFlicker => MoveData {
             id, name: "LOW FLICKER", startup_f: 9, active_f: 5, recovery_f: 13,
-            hitstun_f: 21, blockstun_f: 12, hitstop_f: 3, blockstop_f: 2,
+            hitstun_f: 21, blockstun_f: 12, hitstop_f: 5, blockstop_f: 4,
             range: 172.0, damage: 9.0, guard_damage: 6.0, stamina_cost: 11.0,
             knockback: 16.0, hit_type: HitType::Light, spirit_gain: 8.0,
             jp_sfx: "ピシッ!", sfx_sub: "LOW FLICKER!", height: MoveHeight::Body, is_body: true, lunge: 14.0, cut_in: false,
