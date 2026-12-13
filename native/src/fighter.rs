@@ -257,6 +257,7 @@ pub struct Fighter {
     pub flicker_chain: u8,
     pub armor_hits_left: u8,
     pub guard_just_timer: f32,
+    pub guard_just_cd: f32,
 
     pub frame_history: Vec<FrameTickTag>,
     pub stats: MatchStats,
@@ -311,6 +312,7 @@ impl Fighter {
             flicker_chain: 0,
             armor_hits_left: 0,
             guard_just_timer: 0.0,
+            guard_just_cd: 0.0,
             frame_history: Vec::with_capacity(64),
             stats: MatchStats::default(),
         }
@@ -329,7 +331,7 @@ impl Fighter {
                     ("PEEK-A-BOO", false)
                 }
             }
-            FighterId::Miyata => ("JOLT 1.75x", self.spirit >= 50.0),
+            FighterId::Miyata => ("JOLT 1.65x", self.spirit >= 50.0),
             FighterId::Mashiba => {
                 if self.flicker_chain >= 2 {
                     ("FLICKER CHAIN!!", true)
@@ -378,6 +380,7 @@ impl Fighter {
         self.flicker_chain = 0;
         self.armor_hits_left = 0;
         self.guard_just_timer = 0.0;
+        self.guard_just_cd = 0.0;
         self.weave_slipped = false;
         self.current_move = None;
         self.move_phase = MovePhase::None;
@@ -416,8 +419,15 @@ impl Fighter {
         {
             return false;
         }
-        if self.connect_result == ConnectResult::Block && !mv.cancel_on_block {
-            return false;
+        if self.connect_result == ConnectResult::Block {
+            // Never allow canceling into Supers on block (prevents inescapable traps)
+            if next.is_super() || !mv.cancel_on_block {
+                return false;
+            }
+            // Mashiba's FlickerJab only cancels into FlickerJab/LowFlicker on block (heavies are hit-confirm only)
+            if cur == MoveId::FlickerJab && !matches!(next, MoveId::FlickerJab | MoveId::LowFlicker) {
+                return false;
+            }
         }
         matches!(self.move_phase, MovePhase::Active | MovePhase::Recovery)
     }
@@ -592,6 +602,7 @@ impl Fighter {
         self.cut_in_cooldown = (self.cut_in_cooldown - dt).max(0.0);
         self.engine_rev_timer = (self.engine_rev_timer - dt).max(0.0);
         self.guard_just_timer = (self.guard_just_timer - dt).max(0.0);
+        self.guard_just_cd = (self.guard_just_cd - dt).max(0.0);
         self.hit_vibrate = (self.hit_vibrate - dt * 28.0).max(0.0);
 
         if self.hp_trail_delay > 0.0 {
@@ -883,9 +894,10 @@ pub fn step_fighter(
             }
         }
         if inp.guard {
-            if f.state != FighterState::Guard {
-                // 6-frame Precision Guard window when first raising guard (Volg trait!)
+            if f.state != FighterState::Guard && f.guard_just_cd <= 0.0 {
+                // 6-frame Precision Guard window with 0.45s cooldown (prevents guard-mashing!)
                 f.guard_just_timer = 6.0 * FRAME;
+                f.guard_just_cd = 0.45;
             }
             f.state = FighterState::Guard;
             f.guard_low = inp.down;
@@ -1011,8 +1023,9 @@ fn try_apply_hit(
         && defender.move_phase == MovePhase::Recovery
         && !defender.current_move.map(|m| m.is_barrage()).unwrap_or(false);
 
-    // High Guard vs. Body Guard vs. Unblockable Clinch/Super mixup check!
-    let is_blocked = if !defender.is_guarding() || move_id.is_super() {
+    // High Guard vs. Body Guard vs. Unblockable Clinch mixup check!
+    // Supers are blockable (matching their height), but deal massive guard/chip damage!
+    let is_blocked = if !defender.is_guarding() {
         false
     } else {
         match mv.height {
@@ -1168,11 +1181,11 @@ fn try_apply_hit(
         }
     } else if is_counter {
         let mult = if attacker.config.id == FighterId::Miyata {
-            1.75
-        } else if mv.hit_type == HitType::Counter {
             1.65
+        } else if mv.hit_type == HitType::Counter {
+            1.60
         } else {
-            1.5
+            1.45
         };
         dmg = (dmg * mult).round();
         bonus_hitstun_f = if mv.hit_type == HitType::Counter || attacker.config.id == FighterId::Miyata {
@@ -1181,10 +1194,10 @@ fn try_apply_hit(
             6
         };
         attacker.stats.counters += 1;
-        // Miyata Trait: Lightning Jolt refunds +25 Stamina & +20 Spirit on Counter!
+        // Miyata Trait: Lightning Jolt refunds +14 Stamina & +12 Spirit on Counter!
         if attacker.config.id == FighterId::Miyata {
-            attacker.stamina = (attacker.stamina + 25.0).min(attacker.max_stamina);
-            attacker.spirit = (attacker.spirit + 20.0).min(100.0);
+            attacker.stamina = (attacker.stamina + 14.0).min(attacker.max_stamina);
+            attacker.spirit = (attacker.spirit + 12.0).min(100.0);
             events.push(CombatEvent::TraitProc {
                 x: attacker.x,
                 y: attacker.y - 195.0,
