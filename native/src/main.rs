@@ -147,6 +147,11 @@ struct GameApp {
     prev_screen_before_settings: Screen,
     tournament_mode: bool,
     training_mode: bool,
+    tutorial_mode: bool,
+    tutorial_step: usize,
+    tutorial_progress: u32,
+    tutorial_clear_timer: f32,
+    tutorial_jab_timer: f32,
     local_2p_mode: bool,
     dummy_mode: DummyMode,
     training_auto_spirit: bool,
@@ -263,6 +268,11 @@ impl GameApp {
             prev_screen_before_settings: Screen::Title,
             tournament_mode: true,
             training_mode: false,
+            tutorial_mode: false,
+            tutorial_step: 0,
+            tutorial_progress: 0,
+            tutorial_clear_timer: 0.0,
+            tutorial_jab_timer: 0.0,
             local_2p_mode: false,
             dummy_mode: DummyMode::GuardAfterHit,
             training_auto_spirit: true,
@@ -359,6 +369,167 @@ impl GameApp {
         self.bout_index = 0;
         if let Some(&first_opp) = self.tournament_roster.first() {
             self.opponent_id = first_opp;
+        }
+    }
+
+    fn tutorial_spec(step: usize) -> (&'static str, &'static str, &'static str, u32) {
+        match step {
+            0 => (
+                "1/10: FOOTWORK & JAB",
+                "Step into range and land 2 quick Jabs. Jabs are 5f fast and safe on block.",
+                "Move: A/D  |  Jab: [J / X]",
+                2,
+            ),
+            1 => (
+                "2/10: BODY MIXUP (BEATS HIGH GUARD)",
+                "Miyata is holding HIGH GUARD. Break through with 2 Body Blows!",
+                "Body Jab: [S+J]  or  Liver Blow: [K / Y]",
+                2,
+            ),
+            2 => (
+                "3/10: OVERHEAD (BEATS BODY GUARD)",
+                "Miyata is guarding his BODY. Crush low guard with an Overhead Heavy!",
+                "Gazelle Punch: [L / B]",
+                1,
+            ),
+            3 => (
+                "4/10: CLINCH GUARD PEEL",
+                "Clinch breaks BOTH High & Body Guard, leaving you +7f for a Jab follow-up!",
+                "Step close & press Clinch: [G / LB / L+M]",
+                1,
+            ),
+            4 => (
+                "5/10: PEEK-A-BOO WEAVE SLIP",
+                "Miyata is throwing Jabs! Weave right through a punch to SLIP & rev Ippo's Engine!",
+                "Weave: [SPACE / A] right as he punches",
+                1,
+            ),
+            5 => (
+                "6/10: TARGET COMBO CANCEL",
+                "Cancel moves on hit into a 3-hit combo: Jab -> Liver Blow -> Gazelle Punch!",
+                "[J] -> [K] -> [L]   (or [X] -> [Y] -> [B])",
+                1,
+            ),
+            6 => (
+                "7/10: BOXING FEINT",
+                "Press GUARD during Medium/Heavy startup to FAKE the punch and bait reactions!",
+                "Press [K] or [L], then immediately [SHIFT / LT]",
+                1,
+            ),
+            7 => (
+                "8/10: SPIRIT STEP CANCEL (-25%)",
+                "Weave-cancel a connected Heavy with >=25% Spirit for +4f stun & 0 Stamina cost!",
+                "Hit [K] or [L], then immediately [SPACE / A]",
+                1,
+            ),
+            8 => (
+                "9/10: CORNER ROPE BOUNCE",
+                "Heavy hits in the corner rebound foes off the ropes (+10f stun) for follow-ups!",
+                "Hit cornered Miyata with Gazelle: [L / B]",
+                1,
+            ),
+            9 => (
+                "10/10: DEMPSEY ROLL SUPER",
+                "At 100% Spirit, unleash your boxer's Super! (Blockable, massive guard crush)",
+                "Press Super: [I / RT] and land the barrage!",
+                1,
+            ),
+            _ => ("GRADUATE!", "You mastered Kamogawa Gym!", "", 1),
+        }
+    }
+
+    fn start_tutorial(&mut self) {
+        self.tournament_mode = false;
+        self.training_mode = true;
+        self.tutorial_mode = true;
+        self.local_2p_mode = false;
+        self.net_session = None;
+        self.stage = StageId::KamogawaGym;
+        self.player_id = FighterId::Ippo;
+        self.opponent_id = FighterId::Miyata;
+        self.start_bout();
+        self.setup_tutorial_lesson(0);
+    }
+
+    fn setup_tutorial_lesson(&mut self, step: usize) {
+        self.tutorial_step = step;
+        self.tutorial_progress = 0;
+        self.tutorial_clear_timer = 0.0;
+        self.tutorial_jab_timer = 0.75;
+        self.dummy_recording = false;
+        self.dummy_playing = false;
+        self.dummy_was_hit = false;
+        self.input.clear_buffer();
+
+        if step >= 10 {
+            self.audio.play_bell(3);
+            self.trigger_banner("GYM GRADUATE!!", GOLD, 1.8);
+            return;
+        }
+
+        let (px, ox) = if step == 8 {
+            (780.0, 950.0) // Corner Rope Bounce setup!
+        } else if step == 3 || step == 4 {
+            (465.0, 585.0) // Close range for Clinch & Weave Slip
+        } else {
+            (430.0, 620.0)
+        };
+        self.player.reset_for_round(px, 1.0);
+        self.opponent.reset_for_round(ox, -1.0);
+        self.player.hp = self.player.max_hp;
+        self.player.hp_trail = self.player.max_hp;
+        self.opponent.hp = self.opponent.max_hp;
+        self.opponent.hp_trail = self.opponent.max_hp;
+
+        self.dummy_mode = match step {
+            1 | 3 => DummyMode::GuardHigh,
+            2 => DummyMode::GuardBody,
+            _ => DummyMode::Stand,
+        };
+        self.training_auto_spirit = step == 7 || step == 9;
+        self.player.spirit = match step {
+            7 => 75.0,
+            9 => 100.0,
+            _ => 0.0,
+        };
+        let (title, _, _, _) = Self::tutorial_spec(step);
+        self.trigger_banner(title, GOLD, 1.05);
+    }
+
+    fn advance_tutorial(&mut self) {
+        if !self.tutorial_mode || self.tutorial_clear_timer > 0.0 || self.tutorial_step >= 10 {
+            return;
+        }
+        let (_, _, _, goal) = Self::tutorial_spec(self.tutorial_step);
+        self.tutorial_progress = (self.tutorial_progress + 1).min(goal);
+        if self.tutorial_progress >= goal {
+            self.tutorial_clear_timer = 1.25;
+            self.audio.play_bell(1);
+            self.trigger_banner("LESSON CLEAR!!", GREEN, 1.15);
+        } else {
+            self.audio.play_trait_proc(true);
+        }
+    }
+
+    fn check_tutorial_event(&mut self, ev: &CombatEvent) {
+        if !self.tutorial_mode || self.tutorial_clear_timer > 0.0 || self.tutorial_step >= 10 {
+            return;
+        }
+        let hit = match (self.tutorial_step, ev) {
+            (0, CombatEvent::Hit { is_player_atk: true, mv: MoveId::Jab, .. }) => true,
+            (1, CombatEvent::Hit { is_player_atk: true, mv, .. }) => get_move(*mv).height == MoveHeight::Body,
+            (2, CombatEvent::Hit { is_player_atk: true, mv, .. }) => get_move(*mv).height == MoveHeight::Overhead,
+            (3, CombatEvent::Hit { is_player_atk: true, mv: MoveId::Clinch, .. }) => true,
+            (4, CombatEvent::Slip { defender, .. }) => *defender == self.player.config.short_name,
+            (5, CombatEvent::Hit { is_player_atk: true, combo, .. }) => *combo >= 3,
+            (6, CombatEvent::Feint { fighter, .. }) => *fighter == self.player.config.short_name,
+            (7, CombatEvent::SpiritStep { fighter, .. }) => *fighter == self.player.config.short_name,
+            (8, CombatEvent::RopeBounce { .. }) => true,
+            (9, CombatEvent::Hit { is_player_atk: true, mv, .. }) => mv.is_super(),
+            _ => false,
+        };
+        if hit {
+            self.advance_tutorial();
         }
     }
 
@@ -672,6 +843,7 @@ impl GameApp {
 
     fn process_combat_events(&mut self, events: Vec<CombatEvent>) {
         for ev in events {
+            self.check_tutorial_event(&ev);
             match ev {
                 CombatEvent::Whoosh { fast } => self.audio.play_whoosh(fast),
                 CombatEvent::Weave => self.audio.play_whoosh(true),
@@ -1004,6 +1176,7 @@ impl GameApp {
             self.opponent_id = self.opponent.config.id;
         }
         self.training_mode = false;
+        self.tutorial_mode = false;
         self.local_2p_mode = false;
         self.tournament_mode = false;
         self.replay_player = None;
@@ -1285,7 +1458,20 @@ impl GameApp {
                 if self.opponent.state == FighterState::Hitstun {
                     self.dummy_was_hit = true;
                 }
-                let o_i = if self.dummy_playing && !self.dummy_recorded.is_empty() {
+                let o_i = if self.tutorial_mode && self.tutorial_step == 4 && self.tutorial_clear_timer <= 0.0 {
+                    // Lesson 5 (Weave Slip): Miyata walks into jab range and throws periodic jabs!
+                    let dist = (self.player.x - self.opponent.x).abs();
+                    self.tutorial_jab_timer = (self.tutorial_jab_timer - dt).max(0.0);
+                    if dist > 118.0 {
+                        let dir = if self.player.x > self.opponent.x { 1 } else { -1 };
+                        FighterInput { move_x: dir, ..Default::default() }
+                    } else if self.tutorial_jab_timer <= 0.0 {
+                        self.tutorial_jab_timer = 1.15;
+                        FighterInput { attack: Some(MoveId::Jab), ..Default::default() }
+                    } else {
+                        FighterInput::default()
+                    }
+                } else if self.dummy_playing && !self.dummy_recorded.is_empty() {
                     let bits = self.dummy_recorded[self.dummy_play_idx % self.dummy_recorded.len()];
                     self.dummy_play_idx = (self.dummy_play_idx + 1) % self.dummy_recorded.len();
                     FighterInput::from_net_bits(bits, self.opponent.config.id).0
@@ -1336,8 +1522,15 @@ impl GameApp {
         }
         self.process_combat_events(events);
 
-        // Training Mode: infinite clock + auto-refill HP/Stamina/Spirit after neutral pause!
+        // Training & Tutorial Mode: infinite clock + auto-refill + tutorial step advancement!
         if self.training_mode {
+            if self.tutorial_mode && self.tutorial_clear_timer > 0.0 {
+                self.tutorial_clear_timer = (self.tutorial_clear_timer - dt).max(0.0);
+                if self.tutorial_clear_timer == 0.0 {
+                    let next = self.tutorial_step + 1;
+                    self.setup_tutorial_lesson(next);
+                }
+            }
             let busy = matches!(
                 self.player.state,
                 FighterState::Attack | FighterState::Hitstun | FighterState::Blockstun | FighterState::Weave
@@ -1490,37 +1683,65 @@ impl GameApp {
         }
 
         if self.training_mode {
-            if is_key_pressed(KeyCode::Key1) {
-                self.cycle_dummy_mode();
-            }
-            if is_key_pressed(KeyCode::Key2) {
-                self.training_auto_spirit = !self.training_auto_spirit;
-                if self.training_auto_spirit {
-                    self.player.spirit = 100.0;
-                }
-            }
-            if is_key_pressed(KeyCode::Key3) {
-                if self.dummy_recording {
-                    self.dummy_recording = false;
+            if self.tutorial_mode {
+                if self.tutorial_step >= 10 {
+                    if is_key_pressed(KeyCode::Enter)
+                        || is_key_pressed(KeyCode::Space)
+                        || is_mouse_button_pressed(MouseButton::Left)
+                    {
+                        self.tutorial_mode = false;
+                        self.training_mode = false;
+                        self.screen = Screen::Title;
+                        self.menu_idx = 0;
+                        return;
+                    }
                 } else {
-                    self.dummy_playing = false;
-                    self.dummy_recorded.clear();
-                    self.dummy_recording = true;
-                    self.input.clear_buffer();
+                    if is_key_pressed(KeyCode::Tab) {
+                        let next = (self.tutorial_step + 1).min(10);
+                        self.setup_tutorial_lesson(next);
+                    }
+                    if is_key_pressed(KeyCode::R) {
+                        self.setup_tutorial_lesson(self.tutorial_step);
+                    }
                 }
-            }
-            if is_key_pressed(KeyCode::Key4) && !self.dummy_recorded.is_empty() {
-                self.dummy_recording = false;
-                self.dummy_playing = !self.dummy_playing;
-                self.dummy_play_idx = 0;
-            }
-            if is_key_pressed(KeyCode::R) {
-                self.reset_training_positions();
-            }
-            if is_key_pressed(KeyCode::M) {
-                self.prev_screen_before_movelist = Screen::Fighting;
-                self.screen = Screen::MoveList;
-                return;
+                if is_key_pressed(KeyCode::M) {
+                    self.prev_screen_before_movelist = Screen::Fighting;
+                    self.screen = Screen::MoveList;
+                    return;
+                }
+            } else {
+                if is_key_pressed(KeyCode::Key1) {
+                    self.cycle_dummy_mode();
+                }
+                if is_key_pressed(KeyCode::Key2) {
+                    self.training_auto_spirit = !self.training_auto_spirit;
+                    if self.training_auto_spirit {
+                        self.player.spirit = 100.0;
+                    }
+                }
+                if is_key_pressed(KeyCode::Key3) {
+                    if self.dummy_recording {
+                        self.dummy_recording = false;
+                    } else {
+                        self.dummy_playing = false;
+                        self.dummy_recorded.clear();
+                        self.dummy_recording = true;
+                        self.input.clear_buffer();
+                    }
+                }
+                if is_key_pressed(KeyCode::Key4) && !self.dummy_recorded.is_empty() {
+                    self.dummy_recording = false;
+                    self.dummy_playing = !self.dummy_playing;
+                    self.dummy_play_idx = 0;
+                }
+                if is_key_pressed(KeyCode::R) {
+                    self.reset_training_positions();
+                }
+                if is_key_pressed(KeyCode::M) {
+                    self.prev_screen_before_movelist = Screen::Fighting;
+                    self.screen = Screen::MoveList;
+                    return;
+                }
             }
         }
 
@@ -1656,8 +1877,8 @@ impl GameApp {
                     }
                 }
 
-                // 0: Tournament, 1: 1P vs CPU, 2: Local 2P, 3: Online Rollback, 4: Training, 5: Replays, 6: Difficulty, 7: Settings, 8: Exit
-                let count = 9usize;
+                // 0: Tournament, 1: 1P vs CPU, 2: Local 2P, 3: Online Rollback, 4: Tutorial, 5: Training, 6: Replays, 7: Difficulty, 8: Settings, 9: Exit
+                let count = 10usize;
                 let step = if nav.nav_y != 0 { nav.nav_y } else { nav.nav_x };
                 if step != 0 {
                     self.menu_idx = ((self.menu_idx as i32 + step as i32).rem_euclid(count as i32)) as usize;
@@ -1666,7 +1887,7 @@ impl GameApp {
                 let mut mouse_confirm = false;
                 if mouse_moved || left_click {
                     for i in 0..count {
-                        if Self::pt_in(mx, my, 280.0, 138.0 + i as f32 * 41.0, 540.0, 33.0) {
+                        if Self::pt_in(mx, my, 280.0, 134.0 + i as f32 * 37.5, 540.0, 31.0) {
                             if self.menu_idx != i {
                                 self.menu_idx = i;
                                 self.audio.play_step(false);
@@ -1682,6 +1903,7 @@ impl GameApp {
                     self.net_session = None;
                     self.set_p1_wins = 0;
                     self.set_p2_wins = 0;
+                    self.tutorial_mode = false;
                     match self.menu_idx {
                         0 => {
                             self.tournament_mode = true;
@@ -1717,6 +1939,9 @@ impl GameApp {
                             self.menu_idx = 0;
                         }
                         4 => {
+                            self.start_tutorial();
+                        }
+                        5 => {
                             self.tournament_mode = false;
                             self.training_mode = true;
                             self.local_2p_mode = false;
@@ -1725,24 +1950,24 @@ impl GameApp {
                             self.screen = Screen::Select;
                             self.menu_idx = 0;
                         }
-                        5 => {
+                        6 => {
                             self.saved_replays = list_saved_replays();
                             self.screen = Screen::Replays;
                             self.menu_idx = 0;
                         }
-                        6 => {
+                        7 => {
                             self.difficulty = if self.difficulty == Difficulty::Normal {
                                 Difficulty::Hard
                             } else {
                                 Difficulty::Normal
                             };
                         }
-                        7 => {
+                        8 => {
                             self.prev_screen_before_settings = Screen::Title;
                             self.screen = Screen::Settings;
                             self.settings_row = 0;
                         }
-                        8 => std::process::exit(0),
+                        9 => std::process::exit(0),
                         _ => {}
                     }
                 }
@@ -2412,8 +2637,12 @@ impl GameApp {
             self.draw_frame_meter();
         }
         if self.training_mode && self.screen == Screen::Fighting {
-            self.draw_training_hud();
-            self.draw_input_history();
+            if self.tutorial_mode {
+                self.draw_tutorial_hud();
+            } else {
+                self.draw_training_hud();
+                self.draw_input_history();
+            }
         }
         if let Some(sess) = &self.net_session {
             if self.screen == Screen::Fighting {
@@ -3293,6 +3522,7 @@ impl GameApp {
             ("VERSUS (1P VS CPU)", false),
             ("LOCAL 2P VERSUS", false),
             ("ONLINE VERSUS (ROLLBACK NETCODE)", false),
+            ("TUTORIAL (KAMOGAWA GYM)", false),
             ("TRAINING MODE", false),
             ("WATCH REPLAYS", false),
             (diff_lbl.as_str(), false),
@@ -3300,7 +3530,7 @@ impl GameApp {
             ("EXIT GAME", false),
         ];
         for (i, (lbl, prim)) in items.iter().enumerate() {
-            self.draw_menu_button(280.0, 138.0 + i as f32 * 41.0, 540.0, 33.0, lbl, self.menu_idx == i, *prim);
+            self.draw_menu_button(280.0, 134.0 + i as f32 * 37.5, 540.0, 31.0, lbl, self.menu_idx == i, *prim);
         }
 
         let pad_msg = match (&self.input.pad_name, &self.input.p2_pad_name) {
@@ -3620,6 +3850,41 @@ impl GameApp {
         self.txt(opp.quote, 190.0, 398.0, 19.0, Color::new(0.2, 0.2, 0.25, 1.0));
 
         self.draw_menu_button(370.0, 440.0, 360.0, 54.0, "STEP INTO THE RING [A / ENTER]", true, true);
+    }
+
+    fn draw_tutorial_hud(&self) {
+        if self.tutorial_step >= 10 {
+            draw_rectangle(0.0, 0.0, VIRTUAL_W, VIRTUAL_H, Color::new(0.06, 0.06, 0.08, 0.78));
+            draw_rectangle(200.0, 145.0, 700.0, 290.0, PAPER);
+            draw_rectangle_lines(200.0, 145.0, 700.0, 290.0, 5.0, GOLD);
+            self.txt("KAMOGAWA GYM GRADUATE!!", 285.0, 210.0, 40.0, CRIMSON);
+            self.txt("You completed all 10 boxing fundamentals & advanced techniques:", 245.0, 258.0, 20.0, INK);
+            self.txt("High/Body/Overhead/Clinch, Weave Slip, Combos, Feints, Spirit Step, Rope Bounce & Super!", 222.0, 290.0, 16.0, DARKBLUE);
+            self.draw_menu_button(350.0, 344.0, 400.0, 52.0, "RETURN TO MAIN MENU [ENTER / CLICK]", true, true);
+            return;
+        }
+
+        let (title, desc, controls, goal) = Self::tutorial_spec(self.tutorial_step);
+        let cleared = self.tutorial_clear_timer > 0.0;
+        let box_y = VIRTUAL_H - 104.0;
+        draw_rectangle(24.0, box_y, VIRTUAL_W - 48.0, 94.0, Color::new(0.06, 0.06, 0.09, 0.92));
+        draw_rectangle_lines(24.0, box_y, VIRTUAL_W - 48.0, 94.0, 3.0, if cleared { GREEN } else { GOLD });
+
+        self.txt(title, 42.0, box_y + 26.0, 22.0, if cleared { GREEN } else { GOLD });
+        let prog_txt = if cleared {
+            "CLEAR!!".to_string()
+        } else {
+            format!("PROGRESS: {} / {}", self.tutorial_progress, goal)
+        };
+        self.txt(&prog_txt, VIRTUAL_W - 220.0, box_y + 26.0, 21.0, if cleared { GREEN } else { WHITE });
+        self.txt(desc, 42.0, box_y + 54.0, 17.0, PAPER);
+        self.txt(
+            &format!("{}   |   [R] Reset   [TAB] Skip   [ESC] Pause", controls),
+            42.0,
+            box_y + 80.0,
+            15.0,
+            Color::new(0.75, 0.90, 1.0, 1.0),
+        );
     }
 
     fn draw_training_hud(&self) {
