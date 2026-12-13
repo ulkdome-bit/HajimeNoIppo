@@ -3542,7 +3542,14 @@ impl GameApp {
                     let mv = get_move(mid);
                     match f.move_phase {
                         MovePhase::Startup => {
-                            if mid.is_barrage() {
+                            if mid == MoveId::Dempsey && self.sprites.has_pose(f.config.id, Pose::Dempsey1) {
+                                match ((f.anim_time * 14.0) as usize) % 4 {
+                                    0 => Pose::Dempsey1,
+                                    1 => Pose::Dempsey2,
+                                    2 => Pose::SuperWeave,
+                                    _ => Pose::Dempsey3,
+                                }
+                            } else if mid.is_barrage() {
                                 Pose::DempseyBobL
                             } else if mid == MoveId::Clinch {
                                 Pose::ClinchWindup
@@ -3557,7 +3564,18 @@ impl GameApp {
                             }
                         }
                         MovePhase::Active => {
-                            if mid.is_barrage() {
+                            if mid == MoveId::Dempsey && self.sprites.has_pose(f.config.id, Pose::Dempsey1) {
+                                match ((f.anim_time * 16.0) as usize) % 8 {
+                                    0 => Pose::Dempsey2,
+                                    1 => Pose::Dempsey7,
+                                    2 => Pose::Dempsey5,
+                                    3 => Pose::SuperWeave,
+                                    4 => Pose::Dempsey6,
+                                    5 => Pose::Dempsey4,
+                                    6 => Pose::Heavy,
+                                    _ => Pose::Dempsey8,
+                                }
+                            } else if mid.is_barrage() {
                                 if self.sprites.has_pose(f.config.id, Pose::DempseyBobL) {
                                     match ((f.anim_time * 16.0) as usize) % 4 {
                                         0 => Pose::DempseyBobL,
@@ -3696,15 +3714,8 @@ impl GameApp {
                 match f.move_phase {
                         MovePhase::Startup => {
                             if f.current_move == Some(MoveId::Dempsey) {
-                                // "One rotation, two rotations!" — Figure-8 (∞) windup crouch weave!
-                                let t = f.anim_time * 17.5;
-                                let depth = t.sin();
-                                let bob = (t * 2.0).sin();
-                                let depth_scale = 1.0 + depth * 0.12;
-                                draw_w *= depth_scale;
-                                draw_h *= depth_scale * 0.90;
-                                offset_x = depth * 18.0;
-                                offset_y = 22.0 + bob * 12.0;
+                                // Clean ground-anchored crouch bob synced to dedicated Dempsey sprites
+                                offset_y = 6.0;
                             } else {
                                 let dur = mv_opt.map(|m| m.startup()).unwrap_or(0.15).max(0.01);
                                 let p = (1.0 - f.move_timer / dur).clamp(0.0, 1.0);
@@ -3718,15 +3729,9 @@ impl GameApp {
                         }
                         MovePhase::Active => {
                             if f.current_move == Some(MoveId::Dempsey) {
-                                // True Manga Figure-8 (∞) Dempsey Roll: depth weave + low bob + rising hooks!
-                                let t = f.anim_time * 18.5;
-                                let depth = t.sin();
-                                let bob = (t * 2.0).sin();
-                                let depth_scale = 1.0 + depth * 0.14;
-                                draw_w *= depth_scale * 1.04;
-                                draw_h *= depth_scale * 0.93;
-                                offset_x = depth * 20.0 + 10.0;
-                                offset_y = 18.0 + bob * 15.0;
+                                // Clean ground-anchored subtle forward drive (sprites carry the full animation!)
+                                offset_x = 6.0;
+                                offset_y = 4.0;
                             } else if f.current_move.map(|m| m.is_barrage()).unwrap_or(false) {
                                 let sway = (f.anim_time * 28.0).sin();
                                 offset_x = sway * 26.0;
@@ -3782,7 +3787,11 @@ impl GameApp {
         let dy = y + 8.0 + offset_y - draw_h;
 
         let (tex, tint) = if let Some(a) = ghost_alpha {
-            (&sprite.ghost, Color::new(1.0, 1.0, 1.0, a))
+            if f.current_move == Some(MoveId::Dempsey) && f.state == FighterState::Attack {
+                (&sprite.tex, Color::new(0.32, 0.58, 1.0, a))
+            } else {
+                (&sprite.ghost, Color::new(1.0, 1.0, 1.0, a))
+            }
         } else if f.flash_timer > 0.0 {
             (&sprite.flash, WHITE)
         } else {
@@ -3854,13 +3863,10 @@ impl GameApp {
             && f.current_move == Some(MoveId::Dempsey)
             && matches!(f.move_phase, MovePhase::Startup | MovePhase::Active)
         {
-            // 5 overlapping manga afterimages tracing the exact ∞ Figure-8 path!
-            let t = f.anim_time * 18.5;
-            for i in (1..=5).rev() {
-                let ph = t - i as f32 * 0.44;
-                let gx = rx + ph.sin() * 44.0;
-                let gy = f.y + (ph * 2.0).sin() * 14.0;
-                self.draw_fighter_sprite(f, gx, gy, Some(0.34 / (i as f32 * 0.72)));
+            // Clean ground-anchored anime blue trailing afterimages (like the anime stills!)
+            for i in (1..=2).rev() {
+                let gx = rx - f.facing * (i as f32 * 22.0);
+                self.draw_fighter_sprite(f, gx, f.y, Some(0.42 / i as f32));
             }
         } else if f.state == FighterState::Attack
             && f.current_move.map(|m| m.is_barrage()).unwrap_or(false)
@@ -3911,32 +3917,6 @@ impl GameApp {
         }
 
         self.draw_fighter_sprite(f, rx, f.y, None);
-
-        // Iconic Manga Figure-8 (∞) Dempsey Roll wind-ribbon swirl around Ippo!
-        if f.state == FighterState::Attack
-            && f.current_move == Some(MoveId::Dempsey)
-            && matches!(f.move_phase, MovePhase::Startup | MovePhase::Active)
-        {
-            let cx = rx + f.facing * 8.0;
-            let cy = f.y - 132.0;
-            let base_t = f.anim_time * 18.5;
-            let segs = 28usize;
-            for s in 0..segs {
-                let frac0 = s as f32 / segs as f32;
-                let frac1 = (s + 1) as f32 / segs as f32;
-                let a0 = base_t - frac0 * std::f32::consts::TAU;
-                let a1 = base_t - frac1 * std::f32::consts::TAU;
-                let x0 = cx + a0.sin() * 78.0;
-                let y0 = cy + (a0 * 2.0).sin() * 28.0;
-                let x1 = cx + a1.sin() * 78.0;
-                let y1 = cy + (a1 * 2.0).sin() * 28.0;
-                let alpha = ((1.0 - frac0) * 0.92).clamp(0.12, 0.92);
-                let thick = 2.0 + (1.0 - frac0) * 6.5;
-                draw_line(x0, y0, x1, y1, thick + 3.0, Color::new(0.06, 0.06, 0.08, alpha * 0.85));
-                draw_line(x0, y0, x1, y1, thick, Color::new(0.96, 0.98, 1.0, alpha));
-                draw_line(x0, y0 - 2.0, x1, y1 - 2.0, thick * 0.45, Color::new(0.30, 0.88, 1.0, alpha * 0.85));
-            }
-        }
 
         // Orbiting golden dizzy stars when caught by Grab Counter-Throw (3s stun until hit!)
         if f.state == FighterState::Hitstun && f.dizzy_stunned {

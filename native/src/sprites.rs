@@ -37,6 +37,15 @@ pub enum Pose {
     ClinchWindup,
     DizzyStun,
     Victory,
+    // Dedicated 8-frame Dempsey Roll sheet (_dempsey.jpg)
+    Dempsey1,
+    Dempsey2,
+    Dempsey3,
+    Dempsey4,
+    Dempsey5,
+    Dempsey6,
+    Dempsey7,
+    Dempsey8,
 }
 
 const POSE_ORDER: [Pose; 6] = [
@@ -77,6 +86,17 @@ const ATK2_POSE_ORDER: [Pose; 8] = [
     Pose::ClinchWindup,
     Pose::DizzyStun,
     Pose::Victory,
+];
+
+const DEMPSEY_POSE_ORDER: [Pose; 8] = [
+    Pose::Dempsey1,
+    Pose::Dempsey2,
+    Pose::Dempsey3,
+    Pose::Dempsey4,
+    Pose::Dempsey5,
+    Pose::Dempsey6,
+    Pose::Dempsey7,
+    Pose::Dempsey8,
 ];
 
 pub struct SpriteFrame {
@@ -367,6 +387,13 @@ impl SpriteBank {
             } else if atk2_png.exists() {
                 load_4x2_sheet_into_map(&atk2_png, &ATK2_POSE_ORDER, &mut poses);
             }
+            let demp_jpg = assets.join("sprites").join(format!("{key}_dempsey.jpg"));
+            let demp_png = assets.join("sprites").join(format!("{key}_dempsey.png"));
+            if demp_jpg.exists() {
+                load_4x2_sheet_into_map(&demp_jpg, &DEMPSEY_POSE_ORDER, &mut poses);
+            } else if demp_png.exists() {
+                load_4x2_sheet_into_map(&demp_png, &DEMPSEY_POSE_ORDER, &mut poses);
+            }
 
             let portrait = load_portrait(&portrait_path);
             fighters.insert(id, FighterSprites { poses, portrait });
@@ -424,13 +451,14 @@ impl SpriteBank {
         }
         let fallback = match pose {
             Pose::BodyGuard | Pose::WalkB | Pose::Clinch | Pose::SuperWeave | Pose::ClinchWindup
-            | Pose::DempseyBobL | Pose::DempseyBobR => Pose::Guard,
+            | Pose::DempseyBobL | Pose::DempseyBobR | Pose::Dempsey1 | Pose::Dempsey2
+            | Pose::Dempsey3 | Pose::Dempsey6 => Pose::Guard,
             Pose::BodyBlow | Pose::Signature | Pose::LiverFollow | Pose::GazelleLaunch
-            | Pose::GazelleFollow | Pose::DempseyHookR => Pose::Heavy,
+            | Pose::GazelleFollow | Pose::DempseyHookR | Pose::Dempsey4 | Pose::Dempsey8 => Pose::Heavy,
             Pose::BodyJabExt => {
                 return f.poses.get(&Pose::BodyBlow).or_else(|| f.poses.get(&Pose::Jab)).or_else(|| f.poses.get(&Pose::Idle));
             }
-            Pose::JabRecoil | Pose::DempseyHookL => Pose::Jab,
+            Pose::JabRecoil | Pose::DempseyHookL | Pose::Dempsey5 | Pose::Dempsey7 => Pose::Jab,
             Pose::DizzyStun => Pose::Hitstun,
             Pose::WalkA | Pose::JabWindup | Pose::LiverWindup | Pose::GazelleCoil | Pose::Victory => Pose::Idle,
             _ => Pose::Idle,
