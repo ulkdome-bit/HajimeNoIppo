@@ -1610,7 +1610,7 @@ impl GameApp {
                     self.audio.play_whoosh(true);
                     self.spawn_dust(x, y, 1.0);
                     self.spawn_dust(x, y, -1.0);
-                    self.spawn_popup(x, y - 48.0, "回り込み!", "PIVOT ROLL!", Color::new(1.0, 0.72, 0.18, 1.0), 1.05);
+                    self.spawn_popup(x, y - 48.0, "超ウィーブ!", "SUPER WEAVE!", Color::new(0.35, 0.90, 1.0, 1.0), 1.15);
                 }
                 CombatEvent::PivotCrush { x, y } => {
                     self.audio.play_guard_crush();
@@ -1620,7 +1620,7 @@ impl GameApp {
                     self.shake = self.shake.max(14.0);
                     self.hitstop = self.hitstop.max(0.14);
                     self.spawn_star(x, y, 72.0, CRIMSON);
-                    self.spawn_popup(x, y - 58.0, "回り込み粉砕!!", "PIVOT CRUSH!!", CRIMSON, 1.65);
+                    self.spawn_popup(x, y - 58.0, "捕まえた!!", "WEAVE CATCH!! (3S STUN)", CRIMSON, 1.55);
                 }
             }
         }
@@ -3792,6 +3792,19 @@ impl GameApp {
 
         self.draw_fighter_sprite(f, rx, f.y, None);
 
+        // Orbiting golden dizzy stars when caught by Grab Counter-Throw (3s stun until hit!)
+        if f.state == FighterState::Hitstun && f.dizzy_stunned {
+            let cy = f.y - 228.0;
+            for i in 0..4 {
+                let ang = self.sim_time * 6.5 + (i as f32) * (std::f32::consts::TAU * 0.25);
+                let sx = rx + ang.cos() * 34.0;
+                let sy = cy + ang.sin() * 10.0;
+                draw_poly(sx, sy, 5, 7.5, self.sim_time * 120.0, GOLD);
+                draw_poly_lines(sx, sy, 5, 7.5, self.sim_time * 120.0, 1.8, INK);
+            }
+            self.txt("STUNNED!", rx - 38.0, cy - 16.0, 16.0, GOLD);
+        }
+
         // Bold manga sumi-ink punch brush smear on active punches!
         if f.state == FighterState::Attack && f.move_phase == MovePhase::Active {
             if let Some(mid) = f.current_move {
@@ -4416,7 +4429,7 @@ impl GameApp {
             (format!("{dn} + {l_lbl}"), Some(ActionId::Jab), true, fid.low_light_move()),
             (m_lbl.clone(), Some(ActionId::Liver), false, fid.med_move()),
             (h_lbl.clone(), Some(ActionId::Gazelle), false, fid.heavy_move()),
-            (clinch_lbl, None, false, MoveId::Clinch),
+            (clinch_lbl.clone(), None, false, MoveId::Clinch),
             (format!("{s_lbl} (100% SP)"), Some(ActionId::Dempsey), false, fid.super_move()),
         ];
 
@@ -4475,11 +4488,11 @@ impl GameApp {
             Color::new(0.6, 0.95, 0.7, 1.0),
         );
         self.txt(
-            &format!("- PIVOT ROLL (Side-Switch):  [{dn}]+[{w_lbl}]  (Escapes corner — getting hit = PIVOT CRUSH!!)"),
+            &format!("- SUPER WEAVE (Side-Switch):  [{w_lbl}] -> [{w_lbl}]  |  Counter with GRAB ({clinch_lbl}) for 3s STUN!"),
             156.0,
             524.0,
-            16.0,
-            Color::new(1.0, 0.72, 0.25, 1.0),
+            15.5,
+            Color::new(0.45, 0.92, 1.0, 1.0),
         );
     }
 
