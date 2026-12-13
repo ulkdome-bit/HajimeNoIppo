@@ -31,6 +31,9 @@ pub struct RivalAI {
     pub queued_follow_up: Option<MoveId>,
     queued_weave: bool,
     post_weave_punish: bool,
+    planned_feint: bool,
+    in_spirit_step_combo: bool,
+    spirit_step_used: bool,
 
     last_player_move: Option<MoveId>,
     last_tracked_instance: Option<MoveId>,
@@ -55,6 +58,9 @@ impl RivalAI {
             queued_follow_up: None,
             queued_weave: false,
             post_weave_punish: false,
+            planned_feint: false,
+            in_spirit_step_combo: false,
+            spirit_step_used: false,
             last_player_move: None,
             last_tracked_instance: None,
             player_repeat_count: 0,
@@ -160,9 +166,16 @@ impl RivalAI {
             self.queued_weave = false;
             self.burst_count = 0;
             self.post_weave_punish = false;
+            self.planned_feint = false;
+            self.in_spirit_step_combo = false;
+            self.spirit_step_used = false;
             self.guard_timer = 0.0;
             self.retreat_timer = 0.0;
             return inp;
+        }
+        if player.state != FighterState::Hitstun && me.state != FighterState::Weave {
+            self.spirit_step_used = false;
+            self.in_spirit_step_combo = false;
         }
 
         self.track_habits(dt, player);
@@ -173,8 +186,163 @@ impl RivalAI {
         let near_wall = (dir_to_p > 0 && me.x < RING_LEFT + 125.0)
             || (dir_to_p < 0 && me.x > RING_RIGHT - 125.0);
 
-        // 1. Queued cancel follow-up
+        // 0. Execute planned Boxing Feint (Guard during frames 3..=6 of Medium/Heavy startup!)
+        if self.planned_feint && me.state == FighterState::Attack && me.move_phase == MovePhase::Startup {
+            if let Some(cur) = me.current_move {
+                let mv = get_move(cur);
+                let elapsed = mv.startup() - me.move_timer;
+                if elapsed >= 3.0 * (1.0 / FPS) && elapsed <= 6.5 * (1.0 / FPS) && me.stamina >= 6.0 {
+                    self.planned_feint = false;
+                    self.think_timer = 0.06;
+                    inp.guard = true;
+                    return inp;
+                }
+            }
+        } else if me.state != FighterState::Attack {
+            self.planned_feint = false;
+        }
+
+        // 0b. Immediate follow-up out of Spirit Step weave-cancel!
+        if self.in_spirit_step_combo && me.can_cancel_from_weave() {
+            self.in_spirit_step_combo = false;
+            let next_mv = match self.fighter_id {
+                FighterId::Ippo => MoveId::Liver,
+                FighterId::Miyata => MoveId::BodyCounter,
+                FighterId::Mashiba => MoveId::WhipUpper,
+                FighterId::Sendo => MoveId::TigerBody,
+                FighterId::Volg => MoveId::WolfUpper,
+                FighterId::Takamura => MoveId::HawkBody,
+            };
+            let mv = get_move(next_mv);
+            if me.stamina >= mv.stamina_cost && dist <= mv.range + 28.0 {
+                inp.attack = Some(next_mv);
+                return inp;
+            }
+            let light = self.fighter_id.light_move();
+            if me.stamina >= get_move(light).stamina_cost {
+                inp.attack = Some(light);
+                return inp;
+            }
+        }
+
+        // 1. Dynamic Optimal Combo & Asymmetric Block-Pressure Engine!
         if me.state == FighterState::Attack && me.connect_result != ConnectResult::None {
+            if let Some(cur) = me.current_move {
+                // 1a. Block-pressure asymmetric strings (Mashiba 3x High/Low Flicker, Volg White Fang Trap & Reverse-Beat)
+                if me.connect_result == ConnectResult::Block {
+                    if self.fighter_id == FighterId::Mashiba
+                        && matches!(cur, MoveId::FlickerJab | MoveId::LowFlicker)
+                        && me.flicker_chain < 3
+                        && me.stamina >= 16.0
+                        && Self::rand01() < if self.is_hard { 0.80 } else { 0.45 }
+                    {
+                        let next_fl = if cur == MoveId::FlickerJab && Self::rand01() < 0.55 {
+                            MoveId::LowFlicker
+                        } else {
+                            MoveId::FlickerJab
+                        };
+                        if me.can_cancel_into(next_fl) {
+                            inp.attack = Some(next_fl);
+                            return inp;
+                        }
+                    }
+                    if self.fighter_id == FighterId::Volg && me.stamina >= 22.0 {
+                        if cur == MoveId::WolfUpper
+                            && me.can_cancel_into(MoveId::WhiteFang)
+                            && Self::rand01() < if self.is_hard { 0.72 } else { 0.38 }
+                        {
+                            inp.attack = Some(MoveId::WhiteFang);
+                            return inp;
+                        }
+                        if cur == MoveId::WhiteFang
+                            && me.can_cancel_into(MoveId::BodyJab)
+                            && Self::rand01() < if self.is_hard { 0.68 } else { 0.30 }
+                        {
+                            inp.attack = Some(MoveId::BodyJab);
+                            return inp;
+                        }
+                    }
+                }
+
+                // 1b. Hit-confirm Optimal Combo Engine (Hard AI executes full Trial-2 optimal cashouts!)
+                if me.connect_result == ConnectResult::Hit {
+                    let ext_chance = if self.is_hard { 0.90 } else { 0.52 };
+                    let super_mv = self.fighter_id.super_move();
+                    let med_mv = self.fighter_id.med_move();
+                    let hvy_mv = self.fighter_id.heavy_move();
+
+                    // Priority 1: Cash out 100% Spirit Super after Heavy/Medium (or once Spirit Step is spent)!
+                    if me.spirit >= 100.0
+                        && me.can_cancel_into(super_mv)
+                        && (self.spirit_step_used || cur == hvy_mv || player.hp <= 46.0)
+                        && Self::rand01() < if self.is_hard { 0.92 } else { 0.60 }
+                    {
+                        inp.dempsey = true;
+                        self.queued_follow_up = None;
+                        return inp;
+                    }
+
+                    // Priority 2: Character-exclusive Asymmetric Reverse-Cancels & Rope-Bounce Links!
+                    let asym_next = match (self.fighter_id, cur) {
+                        (FighterId::Takamura, MoveId::Clinch) => Some(MoveId::HawkBody),
+                        (FighterId::Ippo, MoveId::Gazelle) if !me.reverse_cancel_used => Some(MoveId::Liver),
+                        (FighterId::Miyata, MoveId::JoltCounter) if !me.reverse_cancel_used => Some(MoveId::BodyCounter),
+                        (FighterId::Sendo, MoveId::Smash) if me.last_hit_rope_bounced && !me.reverse_cancel_used => Some(MoveId::TigerBody),
+                        (FighterId::Volg, MoveId::WhiteFang) if !me.reverse_cancel_used => Some(MoveId::BodyJab),
+                        _ => None,
+                    };
+                    if let Some(next_mv) = asym_next {
+                        let nd = get_move(next_mv);
+                        if me.can_cancel_into(next_mv)
+                            && me.stamina >= nd.stamina_cost
+                            && Self::rand01() < if self.is_hard { 0.88 } else { 0.45 }
+                        {
+                            inp.attack = Some(next_mv);
+                            self.queued_follow_up = None;
+                            return inp;
+                        }
+                    }
+
+                    // Priority 3: Spirit Step Cancel (-25% Spirit) off connected Heavy to extend into optimal cashout!
+                    let want_spirit_step = cur == hvy_mv
+                        && !self.spirit_step_used
+                        && me.spirit >= 25.0
+                        && me.can_cancel_weave()
+                        && me.stamina >= 28.0
+                        && Self::rand01() < if self.is_hard { 0.84 } else { 0.30 };
+                    if want_spirit_step {
+                        inp.weave = true;
+                        inp.move_x = dir_to_p;
+                        self.in_spirit_step_combo = true;
+                        self.spirit_step_used = true;
+                        self.queued_follow_up = None;
+                        return inp;
+                    }
+
+                    // Priority 4: Natural Escalation (Light -> Med/Speed-Skip, Flicker chain, Med -> Heavy)
+                    let next_opt = match (self.fighter_id, cur) {
+                        (FighterId::Miyata, MoveId::Jab) if self.is_hard && me.stamina >= 20.0 => Some(MoveId::JoltCounter),
+                        (FighterId::Mashiba, MoveId::FlickerJab) if me.flicker_chain < 2 => Some(MoveId::LowFlicker),
+                        (FighterId::Mashiba, MoveId::LowFlicker) if me.flicker_chain < 3 => Some(MoveId::FlickerJab),
+                        (FighterId::Mashiba, MoveId::FlickerJab) => Some(MoveId::ChoppingRight),
+                        (_, MoveId::Jab | MoveId::BodyJab) => Some(med_mv),
+                        (_, m) if m == med_mv => Some(hvy_mv),
+                        _ => None,
+                    };
+                    if let Some(next_mv) = next_opt {
+                        let nd = get_move(next_mv);
+                        if me.can_cancel_into(next_mv)
+                            && me.stamina >= nd.stamina_cost
+                            && Self::rand01() < ext_chance
+                        {
+                            inp.attack = Some(next_mv);
+                            self.queued_follow_up = None;
+                            return inp;
+                        }
+                    }
+                }
+            }
+
             if self.queued_weave && me.can_cancel_weave() && !near_wall {
                 inp.weave = true;
                 inp.move_x = -dir_to_p;
@@ -198,7 +366,8 @@ impl RivalAI {
 
             let spec_id = self.profile.special_move;
             let spec = get_move(spec_id);
-            let liver = get_move(MoveId::Liver);
+            let med_id = self.fighter_id.med_move();
+            let med = get_move(med_id);
 
             // Cancel straight out of the guard-breaking attack if possible
             if me.state == FighterState::Attack && me.connect_result == ConnectResult::Hit {
@@ -210,14 +379,11 @@ impl RivalAI {
                     self.queued_follow_up = None;
                     return inp;
                 }
-                if me.can_cancel_into(MoveId::Liver)
-                    && dist <= liver.range + 10.0
-                    && me.stamina >= liver.stamina_cost
+                if me.can_cancel_into(med_id)
+                    && dist <= med.range + 10.0
+                    && me.stamina >= med.stamina_cost
                 {
-                    inp.attack = Some(MoveId::Liver);
-                    if self.fighter_id == FighterId::Sendo {
-                        self.queued_follow_up = Some(MoveId::Smash);
-                    }
+                    inp.attack = Some(med_id);
                     return inp;
                 }
             }
@@ -232,14 +398,11 @@ impl RivalAI {
                     self.think_timer = self.reaction_delay() * 0.7;
                     return inp;
                 }
-                if dist <= liver.range
-                    && me.stamina >= liver.stamina_cost
-                    && liver.startup_f <= rem_f + 2
+                if dist <= med.range
+                    && me.stamina >= med.stamina_cost
+                    && med.startup_f <= rem_f + 2
                 {
-                    inp.attack = Some(MoveId::Liver);
-                    if self.fighter_id == FighterId::Sendo && me.stamina >= liver.stamina_cost + spec.stamina_cost {
-                        self.queued_follow_up = Some(MoveId::Smash);
-                    }
+                    inp.attack = Some(med_id);
                     self.think_timer = self.reaction_delay() * 0.7;
                     return inp;
                 }
@@ -247,7 +410,6 @@ impl RivalAI {
                     let fl = get_move(MoveId::FlickerJab);
                     if dist <= fl.range && me.stamina >= fl.stamina_cost {
                         inp.attack = Some(MoveId::FlickerJab);
-                        self.queued_follow_up = Some(MoveId::ChoppingRight);
                         self.think_timer = self.reaction_delay() * 0.7;
                         return inp;
                     }
@@ -255,7 +417,6 @@ impl RivalAI {
                 let jab = get_move(MoveId::Jab);
                 if dist <= jab.range && me.stamina >= jab.stamina_cost {
                     inp.attack = Some(MoveId::Jab);
-                    self.queued_follow_up = Some(MoveId::Liver);
                     self.think_timer = self.reaction_delay() * 0.7;
                     return inp;
                 }
@@ -267,7 +428,7 @@ impl RivalAI {
 
         // 2. Post-weave counter (supports weave-cancel after a clean SLIP or on Hard!)
         let ai_can_weave_cancel = me.can_cancel_from_weave()
-            && (me.weave_slipped || (self.is_hard && matches!(self.fighter_id, FighterId::Miyata | FighterId::Sendo)));
+            && (me.weave_slipped || (self.is_hard && matches!(self.fighter_id, FighterId::Miyata | FighterId::Sendo | FighterId::Ippo)));
         if self.post_weave_punish && (me.can_act() || ai_can_weave_cancel) {
             self.post_weave_punish = false;
             let spec = get_move(self.profile.special_move);
@@ -276,24 +437,22 @@ impl RivalAI {
                 self.think_timer = self.reaction_delay();
                 return inp;
             }
-            let liver = get_move(MoveId::Liver);
-            if dist <= liver.range + 10.0 && me.stamina >= liver.stamina_cost {
-                inp.attack = Some(MoveId::Liver);
+            let med_id = self.fighter_id.med_move();
+            let med = get_move(med_id);
+            if dist <= med.range + 10.0 && me.stamina >= med.stamina_cost {
+                inp.attack = Some(med_id);
                 self.think_timer = self.reaction_delay();
                 return inp;
             }
         }
 
-        // 3. Active guard timer (with block-punish)
+        // 3. Active guard timer (with block-punish; Supers are blockable so hold High Guard against them!)
         if self.guard_timer > 0.0 {
-            // Spirit Supers are unblockable — drop guard immediately!
             if player.state == FighterState::Attack
                 && player.current_move.map(|m| m.is_super()).unwrap_or(false)
             {
-                self.guard_timer = 0.0;
+                self.guard_low_choice = false; // Supers are Mid/Overhead — keep High Guard!
             }
-        }
-        if self.guard_timer > 0.0 {
             self.guard_timer -= dt;
             if player.state == FighterState::Attack
                 && player.move_phase == MovePhase::Recovery
@@ -542,33 +701,54 @@ impl RivalAI {
             return inp;
         }
 
-        // Anti-turtle Clinch Break when player holds guard up close!
-        if self.player_guard_duration > 0.65 && dist <= 86.0 && me.stamina >= 16.0 {
-            if Self::rand01() < if self.is_hard { 0.55 } else { 0.32 } {
+        // Anti-turtle Clinch Break when player holds guard up close (Takamura loves Clinch-starters!)
+        let clinch_thresh = if self.fighter_id == FighterId::Takamura { 0.40 } else { 0.65 };
+        let clinch_chance = if self.fighter_id == FighterId::Takamura {
+            if self.is_hard { 0.72 } else { 0.45 }
+        } else if self.is_hard {
+            0.55
+        } else {
+            0.32
+        };
+        if self.player_guard_duration > clinch_thresh && dist <= 86.0 && me.stamina >= 16.0 {
+            if Self::rand01() < clinch_chance {
                 inp.attack = Some(MoveId::Clinch);
                 self.think_timer = self.reaction_delay();
                 return inp;
             }
         }
 
-        // Unleash 100% Spirit Super when in clean range!
+        // Unleash 100% Spirit Super when in clean range (or wait for combo confirm on Hard!)
         if me.spirit >= 100.0 && me.can_act() {
             let sup = get_move(self.fighter_id.super_move());
-            if dist <= sup.range - 6.0 && Self::rand01() < if self.is_hard { 0.72 } else { 0.45 } {
+            if dist <= sup.range - 6.0 && Self::rand01() < if self.is_hard { 0.35 } else { 0.45 } {
                 inp.dempsey = true;
                 self.think_timer = self.reaction_delay();
                 return inp;
             }
         }
 
-        match self.fighter_id {
+        let out = match self.fighter_id {
             FighterId::Miyata => self.think_miyata(me, player, dist, dir_to_p, player_approaching, near_wall, inp),
             FighterId::Mashiba => self.think_mashiba(me, player, dist, dir_to_p, player_approaching, near_wall, inp),
             FighterId::Sendo => self.think_sendo(me, player, dist, dir_to_p, inp),
             FighterId::Ippo => self.think_ippo(me, player, dist, dir_to_p, inp),
             FighterId::Volg => self.think_volg(me, player, dist, dir_to_p, near_wall, inp),
             FighterId::Takamura => self.think_takamura(me, player, dist, dir_to_p, inp),
+        };
+
+        // Boxing Feint mindgame: occasionally feint neutral Heavy punches to bait weaves/counters!
+        if let Some(atk) = out.attack {
+            if atk == self.fighter_id.heavy_move()
+                && player.state != FighterState::Hitstun
+                && dist <= get_move(atk).range + 15.0
+                && me.stamina >= 32.0
+                && Self::rand01() < if self.is_hard { 0.30 } else { 0.14 }
+            {
+                self.planned_feint = true;
+            }
         }
+        out
     }
 
     fn think_miyata(
@@ -577,7 +757,7 @@ impl RivalAI {
     ) -> FighterInput {
         let is_lethal = player.hp <= 16.0;
         let jab = get_move(MoveId::Jab);
-        let liver = get_move(MoveId::Liver);
+        let bctr = get_move(MoveId::BodyCounter);
 
         if near_wall && dist < 118.0 {
             if !is_lethal && me.weave_cooldown <= 0.0 && Self::rand01() < self.scale_chance(0.55) {
@@ -586,7 +766,7 @@ impl RivalAI {
                 return inp;
             }
             inp.attack = Some(MoveId::Jab);
-            self.queued_follow_up = Some(MoveId::Liver);
+            self.queued_follow_up = Some(MoveId::BodyCounter);
             return inp;
         }
 
@@ -594,7 +774,7 @@ impl RivalAI {
             if is_lethal || Self::rand01() < self.scale_chance(0.52) {
                 inp.attack = Some(MoveId::Jab);
                 if is_lethal || Self::rand01() >= 0.55 {
-                    self.queued_follow_up = Some(MoveId::Liver);
+                    self.queued_follow_up = Some(MoveId::BodyCounter);
                 } else {
                     self.queued_weave = true;
                 }
@@ -618,7 +798,7 @@ impl RivalAI {
             if dist <= jab.range {
                 inp.attack = Some(MoveId::Jab);
                 if is_lethal || Self::rand01() < self.scale_chance(0.45) {
-                    self.queued_follow_up = Some(MoveId::Liver);
+                    self.queued_follow_up = Some(MoveId::BodyCounter);
                 }
                 return inp;
             }
@@ -626,15 +806,15 @@ impl RivalAI {
 
         if dist <= 136.0 && (is_lethal || Self::rand01() < self.scale_chance(0.58)) {
             let r = Self::rand01();
-            if self.player_guard_duration > 0.65 && dist <= liver.range {
-                inp.attack = Some(MoveId::Liver);
+            if self.player_guard_duration > 0.65 && dist <= bctr.range {
+                inp.attack = Some(MoveId::BodyCounter);
             } else if dist <= jab.range && r < 0.62 {
                 inp.attack = Some(MoveId::Jab);
                 if is_lethal || Self::rand01() < self.scale_chance(0.5) {
-                    self.queued_follow_up = Some(MoveId::Liver);
+                    self.queued_follow_up = Some(MoveId::BodyCounter);
                 }
-            } else if dist <= liver.range && r < 0.84 {
-                inp.attack = Some(MoveId::Liver);
+            } else if dist <= bctr.range && r < 0.84 {
+                inp.attack = Some(MoveId::BodyCounter);
             } else if me.stamina > 36.0 && player.state != FighterState::Attack {
                 inp.attack = Some(MoveId::JoltCounter);
             }
@@ -720,7 +900,7 @@ impl RivalAI {
         &mut self, me: &Fighter, player: &Fighter, dist: f32, dir_to_p: i8, mut inp: FighterInput,
     ) -> FighterInput {
         let smash = get_move(MoveId::Smash);
-        let liver = get_move(MoveId::Liver);
+        let tbody = get_move(MoveId::TigerBody);
         let jab = get_move(MoveId::Jab);
         let tiger_rage = me.hp / me.max_hp < 0.52 || me.knockdowns > 0;
         let is_lethal = player.hp <= 20.0;
@@ -745,13 +925,13 @@ impl RivalAI {
             };
             if Self::rand01() < aggro {
                 let r = Self::rand01();
-                if dist <= jab.range && r < 0.36 {
+                if dist <= jab.range && r < 0.30 {
                     inp.attack = Some(MoveId::Jab);
-                    self.queued_follow_up = Some(MoveId::Liver);
-                } else if dist <= liver.range && r < 0.68 {
-                    inp.attack = Some(MoveId::Liver);
-                    if me.stamina >= liver.stamina_cost + smash.stamina_cost
-                        && (is_lethal || tiger_rage || Self::rand01() < self.scale_chance(0.62))
+                    self.queued_follow_up = Some(MoveId::TigerBody);
+                } else if dist <= tbody.range && r < 0.66 {
+                    inp.attack = Some(MoveId::TigerBody);
+                    if me.stamina >= tbody.stamina_cost + smash.stamina_cost
+                        && (is_lethal || tiger_rage || Self::rand01() < self.scale_chance(0.66))
                     {
                         self.queued_follow_up = Some(MoveId::Smash);
                     }
