@@ -24,8 +24,8 @@ use fighter::{
     FighterState, FrameTickTag, MovePhase,
 };
 use input::{
-    action_index, key_to_str, pad_to_icon_key, pad_to_label_for, ActionId, ControllerBrand,
-    InputManager, ALL_ACTIONS,
+    action_index, key_to_icon_key, key_to_str, pad_to_icon_key, pad_to_label_for, ActionId,
+    ControllerBrand, InputManager, ALL_ACTIONS,
 };
 use macroquad::prelude::*;
 use macroquad::rand::gen_range;
@@ -462,6 +462,109 @@ impl GameApp {
             9 => Some(ActionId::Dempsey),
             _ => None,
         }
+    }
+
+    fn active_bind_short(&self, act: ActionId) -> String {
+        let idx = action_index(act);
+        match self.input.pad_brand {
+            ControllerBrand::PlayStation => {
+                pad_to_label_for(&self.input.settings.pad[idx], ControllerBrand::PlayStation).to_string()
+            }
+            ControllerBrand::Xbox => {
+                pad_to_label_for(&self.input.settings.pad[idx], ControllerBrand::Xbox).to_string()
+            }
+            ControllerBrand::None => self.input.settings.keys[idx].clone(),
+        }
+    }
+
+    fn draw_key_icon(&self, key_str: &str, x: f32, y: f32, size: f32) {
+        let ik = key_to_icon_key(key_str);
+        if let Some(tex) = self.sprites.get_key_prompt(ik) {
+            draw_texture_ex(
+                tex,
+                x,
+                y,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(size, size)),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
+    fn draw_action_icon(&self, act: ActionId, x: f32, y: f32, size: f32) {
+        let idx = action_index(act);
+        if self.input.pad_brand != ControllerBrand::None {
+            self.draw_pad_icon(&self.input.settings.pad[idx], x, y, size);
+        } else {
+            self.draw_key_icon(&self.input.settings.keys[idx], x, y, size);
+        }
+    }
+
+    fn trial_step_action(st: TrialStep) -> (bool, Option<ActionId>) {
+        // Returns (needs_down_prefix, ActionId; None = Clinch)
+        match st {
+            TrialStep::SpiritStep => (false, Some(ActionId::Weave)),
+            TrialStep::Move(MoveId::Jab | MoveId::FlickerJab) => (false, Some(ActionId::Jab)),
+            TrialStep::Move(MoveId::BodyJab | MoveId::LowFlicker) => (true, Some(ActionId::Jab)),
+            TrialStep::Move(MoveId::Clinch) => (false, None),
+            TrialStep::Move(m) if m.is_super() => (false, Some(ActionId::Dempsey)),
+            TrialStep::Move(
+                MoveId::Liver
+                | MoveId::BodyCounter
+                | MoveId::WhipUpper
+                | MoveId::TigerBody
+                | MoveId::WolfUpper
+                | MoveId::HawkBody,
+            ) => (false, Some(ActionId::Liver)),
+            TrialStep::Move(_) => (false, Some(ActionId::Gazelle)),
+        }
+    }
+
+    fn trial_step_bind_label(&self, st: TrialStep) -> String {
+        let (low, act_opt) = Self::trial_step_action(st);
+        match act_opt {
+            None => match self.input.pad_brand {
+                ControllerBrand::PlayStation => "L1".to_string(),
+                ControllerBrand::Xbox => "LB".to_string(),
+                ControllerBrand::None => "G".to_string(),
+            },
+            Some(act) => {
+                let b = self.active_bind_short(act);
+                if low {
+                    if self.input.pad_brand != ControllerBrand::None {
+                        format!("Dn+{b}")
+                    } else {
+                        format!("S+{b}")
+                    }
+                } else {
+                    b
+                }
+            }
+        }
+    }
+
+    fn draw_trial_step_icon(&self, st: TrialStep, x: f32, y: f32, size: f32) {
+        let (_low, act_opt) = Self::trial_step_action(st);
+        match act_opt {
+            None => {
+                if self.input.pad_brand != ControllerBrand::None {
+                    self.draw_pad_icon("LeftTrigger", x, y, size);
+                } else {
+                    self.draw_key_icon("G", x, y, size);
+                }
+            }
+            Some(act) => self.draw_action_icon(act, x, y, size),
+        }
+    }
+
+    fn trial_hint_dynamic(&self, steps: &[TrialStep]) -> String {
+        steps
+            .iter()
+            .map(|&s| format!("[{}]", self.trial_step_bind_label(s)))
+            .collect::<Vec<_>>()
+            .join(" -> ")
     }
 
     fn draw_pad_icon(&self, pad_code: &str, x: f32, y: f32, size: f32) {
@@ -4258,16 +4361,35 @@ impl GameApp {
 
         let fid = self.player.config.id;
         let cfg = self.player.config;
-        self.txt(&format!("MOVE LIST  —  {}", cfg.name), 146.0, 88.0, 32.0, INK);
-        self.txt("HIGH GUARD: Hold Guard   |   BODY GUARD: Hold Down + Guard   |   PRESS ESC / ENTER / CLICK TO CLOSE", 146.0, 114.0, 16.0, CRIMSON);
+        let g_lbl = self.active_bind_short(ActionId::Guard);
+        let l_lbl = self.active_bind_short(ActionId::Jab);
+        let m_lbl = self.active_bind_short(ActionId::Liver);
+        let h_lbl = self.active_bind_short(ActionId::Gazelle);
+        let w_lbl = self.active_bind_short(ActionId::Weave);
+        let s_lbl = self.active_bind_short(ActionId::Dempsey);
+        let clinch_lbl = match self.input.pad_brand {
+            ControllerBrand::PlayStation => format!("L1 / {l_lbl}+{m_lbl}"),
+            ControllerBrand::Xbox => format!("LB / {l_lbl}+{m_lbl}"),
+            ControllerBrand::None => format!("G / {l_lbl}+{m_lbl}"),
+        };
+        let dn = if self.input.pad_brand != ControllerBrand::None { "Down" } else { "S" };
 
-        let moves = [
-            ("LIGHT", fid.light_move()),
-            ("DOWN + LIGHT", fid.low_light_move()),
-            ("MEDIUM", fid.med_move()),
-            ("HEAVY", fid.heavy_move()),
-            ("CLINCH (G / LB / L+M)", MoveId::Clinch),
-            ("SUPER (100% SPIRIT)", fid.super_move()),
+        self.txt(&format!("MOVE LIST  —  {}", cfg.name), 146.0, 88.0, 32.0, INK);
+        self.txt(
+            &format!("HIGH GUARD: [{g_lbl}]  |  BODY GUARD: [{dn}]+[{g_lbl}]  |  ESC / ENTER TO CLOSE"),
+            146.0,
+            114.0,
+            16.0,
+            CRIMSON,
+        );
+
+        let moves: [(String, Option<ActionId>, bool, MoveId); 6] = [
+            (l_lbl.clone(), Some(ActionId::Jab), false, fid.light_move()),
+            (format!("{dn} + {l_lbl}"), Some(ActionId::Jab), true, fid.low_light_move()),
+            (m_lbl.clone(), Some(ActionId::Liver), false, fid.med_move()),
+            (h_lbl.clone(), Some(ActionId::Gazelle), false, fid.heavy_move()),
+            (clinch_lbl, None, false, MoveId::Clinch),
+            (format!("{s_lbl} (100% SP)"), Some(ActionId::Dempsey), false, fid.super_move()),
         ];
 
         self.txt("INPUT", 146.0, 148.0, 17.0, CRIMSON);
@@ -4277,12 +4399,22 @@ impl GameApp {
         self.txt("DMG", 820.0, 148.0, 17.0, CRIMSON);
         self.txt("RANGE", 890.0, 148.0, 17.0, CRIMSON);
 
-        for (i, (inp_lbl, mid)) in moves.iter().enumerate() {
+        for (i, (inp_lbl, act_opt, _low, mid)) in moves.iter().enumerate() {
             let mv = get_move(*mid);
             let y = 160.0 + i as f32 * 40.0;
             draw_rectangle(138.0, y, 824.0, 34.0, if i % 2 == 0 { WHITE } else { Color::new(0.93, 0.90, 0.84, 1.0) });
             draw_rectangle_lines(138.0, y, 824.0, 34.0, 1.5, INK);
-            self.txt(inp_lbl, 148.0, y + 23.0, 18.0, INK);
+            match act_opt {
+                Some(act) => self.draw_action_icon(*act, 144.0, y + 3.0, 28.0),
+                None => {
+                    if self.input.pad_brand != ControllerBrand::None {
+                        self.draw_pad_icon("LeftTrigger", 144.0, y + 3.0, 28.0);
+                    } else {
+                        self.draw_key_icon("G", 144.0, y + 3.0, 28.0);
+                    }
+                }
+            }
+            self.txt(inp_lbl, 178.0, y + 23.0, 18.0, INK);
             self.txt(mv.name, 350.0, y + 23.0, 19.0, INK);
             let h_col = match mv.height {
                 MoveHeight::Body => Color::new(0.85, 0.45, 0.0, 1.0),
@@ -4299,9 +4431,21 @@ impl GameApp {
         draw_rectangle(138.0, 412.0, 824.0, 122.0, INK);
         draw_rectangle_lines(138.0, 412.0, 824.0, 122.0, 2.5, GOLD);
         self.txt("MIXUP & COMBO GUIDE:", 156.0, 438.0, 20.0, GOLD);
-        self.txt("- BODY hits beat HIGH GUARD.  OVERHEAD hits beat BODY GUARD.  CLINCH beats BOTH guards!", 156.0, 464.0, 17.0, WHITE);
-        self.txt("- BREAD & BUTTER:  Light (or Down+Light) -> Medium -> Heavy -> 100% Spirit Super", 156.0, 488.0, 17.0, WHITE);
-        self.txt("- EXTENSION (22 STAMINA):  Hit Medium/Heavy -> Forward Weave -> Cancel into Light -> Medium -> Heavy!", 156.0, 512.0, 17.0, Color::new(0.6, 0.95, 0.7, 1.0));
+        self.txt("- BODY beats HIGH GUARD. OVERHEAD beats BODY GUARD. CLINCH beats BOTH guards!", 156.0, 464.0, 17.0, WHITE);
+        self.txt(
+            &format!("- TARGET COMBO:  [{l_lbl}] -> [{m_lbl}] -> [{h_lbl}] -> [{s_lbl}]   |   FEINT: [{g_lbl}] during startup"),
+            156.0,
+            488.0,
+            16.5,
+            WHITE,
+        );
+        self.txt(
+            &format!("- SPIRIT STEP (-25% SP):  Hit [{m_lbl}]/[{h_lbl}] -> [{w_lbl}] -> Extend Combo or Reset!"),
+            156.0,
+            512.0,
+            16.5,
+            Color::new(0.6, 0.95, 0.7, 1.0),
+        );
     }
 
     fn draw_input_history(&self) {
@@ -4430,9 +4574,12 @@ impl GameApp {
             }
             self.txt(cfg.short_name, cx + 130.0, cy + 32.0, 24.0, INK);
             self.txt(cfg.style, cx + 130.0, cy + 54.0, 14.0, Color::new(0.3, 0.3, 0.35, 1.0));
-            self.txt(&format!("MED: {}", get_move(fid.med_move()).name), cx + 130.0, cy + 80.0, 13.5, DARKBLUE);
-            self.txt(&format!("HVY: {}", get_move(fid.heavy_move()).name), cx + 130.0, cy + 100.0, 13.5, CRIMSON);
-            self.txt(&format!("SUP: {}", get_move(fid.super_move()).name), cx + 130.0, cy + 120.0, 13.5, cfg.accent);
+            self.draw_action_icon(ActionId::Liver, cx + 128.0, cy + 63.0, 20.0);
+            self.txt(get_move(fid.med_move()).name, cx + 152.0, cy + 79.0, 13.5, DARKBLUE);
+            self.draw_action_icon(ActionId::Gazelle, cx + 128.0, cy + 84.0, 20.0);
+            self.txt(get_move(fid.heavy_move()).name, cx + 152.0, cy + 100.0, 13.5, CRIMSON);
+            self.draw_action_icon(ActionId::Dempsey, cx + 128.0, cy + 105.0, 20.0);
+            self.txt(get_move(fid.super_move()).name, cx + 152.0, cy + 121.0, 13.5, cfg.accent);
             self.txt(&format!("HP:{} SPD:{}", cfg.max_hp as i32, cfg.speed as i32), cx + 130.0, cy + 144.0, 15.0, INK);
         }
 
@@ -4536,7 +4683,8 @@ impl GameApp {
                 let rx = 250.0 + col as f32 * 392.0;
                 let sel = self.menu_idx == idx;
                 let done = self.trial_cleared[row][col];
-                let (title, hint, steps) = Self::trial_spec(fid, col);
+                let (title, _hint, steps) = Self::trial_spec(fid, col);
+                let dyn_hint = self.trial_hint_dynamic(steps);
 
                 let bg = if sel {
                     Color::new(1.0, 0.95, 0.84, 1.0)
@@ -4556,10 +4704,10 @@ impl GameApp {
                 draw_rectangle_lines(rx, ry, 376.0, 56.0, if sel { 4.0 } else { 2.0 }, border);
                 self.txt(title, rx + 10.0, ry + 23.0, 16.0, INK);
                 self.txt(
-                    &format!("{} steps  |  {}", steps.len(), hint),
+                    &dyn_hint,
                     rx + 10.0,
                     ry + 44.0,
-                    13.0,
+                    12.5,
                     Color::new(0.28, 0.28, 0.34, 1.0),
                 );
                 if done {
@@ -4646,15 +4794,18 @@ impl GameApp {
             };
             draw_rectangle(px, pill_y, pill_w, pill_h, bg);
             draw_rectangle_lines(px, pill_y, pill_w, pill_h, if active { 2.5 } else { 1.5 }, border);
-            let lbl = st.short_label();
-            self.txt(lbl, px + 6.0, pill_y + 22.0, font_sz, if done || active { WHITE } else { PAPER });
+            let icon_sz = 24.0;
+            self.draw_trial_step_icon(*st, px + 5.0, pill_y + 5.0, icon_sz);
+            let lbl = self.trial_step_bind_label(*st);
+            self.txt(&lbl, px + 33.0, pill_y + 22.0, font_sz, if done || active { WHITE } else { PAPER });
             if i + 1 < n {
                 self.txt(">", px + pill_w + 2.0, pill_y + 23.0, 14.0, GOLD);
             }
         }
 
+        let dyn_hint = self.trial_hint_dynamic(steps);
         self.txt(
-            &format!("INPUTS: {}  |  [R] Reset  [TAB] Next  [BACKSPACE] Trial List  [ESC] Pause", hint),
+            &format!("INPUTS: {}  |  [R] Reset  [TAB] Next  [BACKSPACE] Trial List  [ESC] Pause", dyn_hint),
             40.0,
             box_y + 92.0,
             14.5,
@@ -4696,12 +4847,13 @@ impl GameApp {
             15.0,
             Color::new(0.75, 0.90, 1.0, 1.0),
         );
-        if self.input.pad_brand != ControllerBrand::None {
-            if let Some(act) = Self::tutorial_primary_action(self.tutorial_step) {
-                let code = &self.input.settings.pad[action_index(act)];
-                self.draw_pad_icon(code, VIRTUAL_W - 78.0, box_y + 46.0, 38.0);
-            } else if self.tutorial_step == 3 {
+        if let Some(act) = Self::tutorial_primary_action(self.tutorial_step) {
+            self.draw_action_icon(act, VIRTUAL_W - 78.0, box_y + 46.0, 38.0);
+        } else if self.tutorial_step == 3 {
+            if self.input.pad_brand != ControllerBrand::None {
                 self.draw_pad_icon("LeftTrigger", VIRTUAL_W - 78.0, box_y + 46.0, 38.0);
+            } else {
+                self.draw_key_icon("G", VIRTUAL_W - 78.0, box_y + 46.0, 38.0);
             }
         }
     }
@@ -4841,7 +4993,10 @@ impl GameApp {
             let k_txt = if k_listen { "PRESS KEY..." } else { &self.input.settings.keys[idx] };
             draw_rectangle(460.0, ry + 2.0, 200.0, 27.0, if k_listen { CRIMSON } else if k_sel { GOLD } else { WHITE });
             draw_rectangle_lines(460.0, ry + 2.0, 200.0, 27.0, 2.0, INK);
-            self.txt(k_txt, 472.0, ry + 21.0, 18.0, if k_listen { WHITE } else { INK });
+            if !k_listen {
+                self.draw_key_icon(&self.input.settings.keys[idx], 466.0, ry + 3.0, 24.0);
+            }
+            self.txt(k_txt, if k_listen { 472.0 } else { 498.0 }, ry + 21.0, 18.0, if k_listen { WHITE } else { INK });
 
             let brand = if self.input.pad_brand == ControllerBrand::None {
                 ControllerBrand::Xbox

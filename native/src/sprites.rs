@@ -296,6 +296,19 @@ impl SpriteBank {
                 }
             }
         }
+        let key_dir = assets.join("prompts").join("key");
+        if let Ok(entries) = std::fs::read_dir(&key_dir) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("png") {
+                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                        if let Some(tex) = load_portrait(&p) {
+                            prompts.insert(format!("key/{stem}"), tex);
+                        }
+                    }
+                }
+            }
+        }
 
         Self { fighters, prompts }
     }
@@ -303,6 +316,12 @@ impl SpriteBank {
     pub fn get_prompt(&self, is_ps: bool, key: &str) -> Option<&Texture2D> {
         let prefix = if is_ps { "ps" } else { "xbox" };
         self.prompts.get(&format!("{prefix}/{key}"))
+    }
+
+    pub fn get_key_prompt(&self, key: &str) -> Option<&Texture2D> {
+        self.prompts
+            .get(&format!("key/{key}"))
+            .or_else(|| self.prompts.get("key/outline"))
     }
 
     pub fn has_pose(&self, id: FighterId, pose: Pose) -> bool {
