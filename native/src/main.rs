@@ -1609,6 +1609,22 @@ impl GameApp {
                 CombatEvent::Whiff { x, y, dir, is_body: _ } => {
                     self.spawn_whiff(x, y, dir);
                 }
+                CombatEvent::PivotRoll { x, y } => {
+                    self.audio.play_whoosh(true);
+                    self.spawn_dust(x, y, 1.0);
+                    self.spawn_dust(x, y, -1.0);
+                    self.spawn_popup(x, y - 48.0, "回り込み!", "PIVOT ROLL!", Color::new(1.0, 0.72, 0.18, 1.0), 1.05);
+                }
+                CombatEvent::PivotCrush { x, y } => {
+                    self.audio.play_guard_crush();
+                    self.invert_timer = self.invert_timer.max(0.16);
+                    self.cam_punch_zoom = self.cam_punch_zoom.max(1.18);
+                    self.cam_punch_timer = self.cam_punch_timer.max(0.42);
+                    self.shake = self.shake.max(14.0);
+                    self.hitstop = self.hitstop.max(0.14);
+                    self.spawn_star(x, y, 72.0, CRIMSON);
+                    self.spawn_popup(x, y - 58.0, "回り込み粉砕!!", "PIVOT CRUSH!!", CRIMSON, 1.65);
+                }
             }
         }
     }
@@ -3571,13 +3587,23 @@ impl GameApp {
                 draw_w *= 1.06;
                 offset_y = 6.0;
             } else if f.state == FighterState::Weave {
-                let total = (f.config.weave_dur_f * FRAME).max(0.01);
-                let u = (1.0 - f.state_timer / total).clamp(0.0, 1.0);
-                let dip = (u * std::f32::consts::PI).sin();
-                draw_h *= 1.0 - 0.16 * dip;
-                draw_w *= 1.0 + 0.09 * dip;
-                offset_x = (f.weave_dir * f.facing) * 16.0 * dip;
-                offset_y = 8.0 * dip;
+                if f.weave_is_pivot {
+                    let total = (24.0 * FRAME).max(0.01);
+                    let u = (1.0 - f.state_timer / total).clamp(0.0, 1.0);
+                    let dip = (u * std::f32::consts::PI).sin();
+                    draw_h *= 1.0 - 0.28 * dip;
+                    draw_w *= 1.0 + 0.18 * dip;
+                    offset_x = (f.weave_dir * f.facing) * 24.0 * dip;
+                    offset_y = 22.0 * dip;
+                } else {
+                    let total = (f.config.weave_dur_f * FRAME).max(0.01);
+                    let u = (1.0 - f.state_timer / total).clamp(0.0, 1.0);
+                    let dip = (u * std::f32::consts::PI).sin();
+                    draw_h *= 1.0 - 0.16 * dip;
+                    draw_w *= 1.0 + 0.09 * dip;
+                    offset_x = (f.weave_dir * f.facing) * 16.0 * dip;
+                    offset_y = 8.0 * dip;
+                }
             } else if f.state == FighterState::Attack {
                 let mv_opt = f.current_move.map(get_move);
                 let is_heavy = mv_opt.map(|m| m.hit_type != HitType::Light).unwrap_or(false);
@@ -3725,8 +3751,10 @@ impl GameApp {
                 self.draw_fighter_sprite(f, rx - f.facing * (i as f32 * 12.0) + off, f.y, Some(0.28 / i as f32));
             }
         } else if f.state == FighterState::Weave {
-            for i in (1..=2).rev() {
-                self.draw_fighter_sprite(f, rx - f.weave_dir * (i as f32 * 18.0), f.y, Some(0.28 / i as f32));
+            let count = if f.weave_is_pivot { 3 } else { 2 };
+            let step = if f.weave_is_pivot { 22.0 } else { 18.0 };
+            for i in (1..=count).rev() {
+                self.draw_fighter_sprite(f, rx - f.weave_dir * (i as f32 * step), f.y, Some(0.32 / i as f32));
             }
         }
 
@@ -4428,23 +4456,30 @@ impl GameApp {
             self.txt(&format!("{}px", mv.range as i32), 892.0, y + 23.0, 18.0, INK);
         }
 
-        draw_rectangle(138.0, 412.0, 824.0, 122.0, INK);
-        draw_rectangle_lines(138.0, 412.0, 824.0, 122.0, 2.5, GOLD);
-        self.txt("MIXUP & COMBO GUIDE:", 156.0, 438.0, 20.0, GOLD);
-        self.txt("- BODY beats HIGH GUARD. OVERHEAD beats BODY GUARD. CLINCH beats BOTH guards!", 156.0, 464.0, 17.0, WHITE);
+        draw_rectangle(138.0, 410.0, 824.0, 132.0, INK);
+        draw_rectangle_lines(138.0, 410.0, 824.0, 132.0, 2.5, GOLD);
+        self.txt("MIXUP & COMBO GUIDE:", 156.0, 434.0, 19.0, GOLD);
+        self.txt("- BODY beats HIGH GUARD. OVERHEAD beats BODY GUARD. CLINCH beats BOTH guards!", 156.0, 458.0, 16.5, WHITE);
         self.txt(
             &format!("- TARGET COMBO:  [{l_lbl}] -> [{m_lbl}] -> [{h_lbl}] -> [{s_lbl}]   |   FEINT: [{g_lbl}] during startup"),
             156.0,
-            488.0,
-            16.5,
+            480.0,
+            16.0,
             WHITE,
         );
         self.txt(
             &format!("- SPIRIT STEP (-25% SP):  Hit [{m_lbl}]/[{h_lbl}] -> [{w_lbl}] -> Extend Combo or Reset!"),
             156.0,
-            512.0,
-            16.5,
+            502.0,
+            16.0,
             Color::new(0.6, 0.95, 0.7, 1.0),
+        );
+        self.txt(
+            &format!("- PIVOT ROLL (Side-Switch):  [{dn}]+[{w_lbl}]  (Escapes corner — getting hit = PIVOT CRUSH!!)"),
+            156.0,
+            524.0,
+            16.0,
+            Color::new(1.0, 0.72, 0.25, 1.0),
         );
     }
 

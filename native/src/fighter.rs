@@ -209,6 +209,8 @@ pub enum CombatEvent {
     Feint { x: f32, y: f32, fighter: &'static str },
     SpiritStep { x: f32, y: f32, fighter: &'static str },
     Stagger { x: f32, y: f32 },
+    PivotRoll { x: f32, y: f32 },
+    PivotCrush { x: f32, y: f32 },
     WhipCrack,
     TraitProc { x: f32, y: f32, label: &'static str, fighter_id: FighterId },
     FootStep { x: f32, y: f32, dir: f32, is_back: bool, is_player: bool },
@@ -250,6 +252,7 @@ pub struct Fighter {
     pub invuln_timer: f32,
     pub weave_dir: f32,
     pub weave_slipped: bool,
+    pub weave_is_pivot: bool,
 
     pub combo_taken: u32,
     pub combo_display: u32,
@@ -310,6 +313,7 @@ impl Fighter {
             invuln_timer: 0.0,
             weave_dir: facing,
             weave_slipped: false,
+            weave_is_pivot: false,
             combo_taken: 0,
             combo_display: 0,
             combo_display_timer: 0.0,
@@ -403,6 +407,7 @@ impl Fighter {
         self.last_hit_rope_bounced = false;
         self.rope_bounced_this_combo = false;
         self.weave_slipped = false;
+        self.weave_is_pivot = false;
         self.current_move = None;
         self.move_phase = MovePhase::None;
         self.connect_result = ConnectResult::None;
@@ -496,13 +501,41 @@ impl Fighter {
     }
 
     pub fn can_cancel_from_weave(&self) -> bool {
-        if self.state != FighterState::Weave {
+        if self.state != FighterState::Weave || self.weave_is_pivot {
             return false;
         }
         let dur_f = self.config.weave_dur_f;
         let cancel_start = if self.weave_slipped { 4.0 } else { 6.5 };
         let max_rem = (dur_f - cancel_start).max(3.0) * FRAME;
         self.state_timer <= max_rem
+    }
+
+    pub fn start_pivot_roll(&mut self, events: &mut Vec<CombatEvent>) -> bool {
+        let cost = 28.0;
+        if !self.can_act() || self.weave_cooldown > 0.0 || self.stamina < cost {
+            return false;
+        }
+        self.state = FighterState::Weave;
+        self.weave_is_pivot = true;
+        self.state_timer = 24.0 * FRAME;
+        self.invuln_timer = 5.0 * FRAME; // Brief 5f duck-under; frames 6..24 are 100% vulnerable to PIVOT CRUSH!
+        self.weave_cooldown = 36.0 * FRAME;
+        self.weave_dir = self.facing;
+        self.weave_slipped = false;
+        self.current_move = None;
+        self.move_phase = MovePhase::None;
+        self.connect_result = ConnectResult::None;
+        self.flicker_chain = 0;
+        self.armor_hits_left = 0;
+        self.stamina = (self.stamina - cost).max(0.0);
+        self.stamina_regen_delay = 0.55;
+        self.vx = self.facing * 760.0;
+        events.push(CombatEvent::PivotRoll {
+            x: self.x,
+            y: self.y - 135.0,
+        });
+        events.push(CombatEvent::Weave);
+        true
     }
 
     pub fn start_weave(&mut self, dir: f32, is_cancel: bool, events: &mut Vec<CombatEvent>) -> bool {
@@ -526,6 +559,7 @@ impl Fighter {
             return false;
         }
         self.state = FighterState::Weave;
+        self.weave_is_pivot = false;
         self.state_timer = self.config.weave_dur_f * FRAME;
         self.invuln_timer = if is_heavy_cancel {
             (self.config.weave_invuln_f * 0.5).max(5.0) * FRAME
@@ -535,6 +569,7 @@ impl Fighter {
         self.weave_cooldown = (self.config.weave_dur_f + 11.0) * FRAME;
         self.weave_dir = if dir != 0.0 { dir } else { self.facing };
         self.weave_slipped = false;
+        self.weave_is_pivot = false;
         self.current_move = None;
         self.move_phase = MovePhase::None;
         self.connect_result = ConnectResult::None;
@@ -850,12 +885,22 @@ pub fn step_fighter(
             }
 
             f.state_timer -= dt;
-            f.vx *= 0.14_f32.powf(dt);
+            f.vx *= if f.weave_is_pivot { 0.08_f32.powf(dt) } else { 0.14_f32.powf(dt) };
             f.x += f.vx * dt;
-            resolve_body_collision(f, opp, prev_side);
+            if f.weave_is_pivot && f.state_timer > 7.0 * FRAME {
+                // High-risk Pivot Roll passes through opponent to swap sides!
+                f.clamp_to_ring();
+            } else if f.weave_is_pivot {
+                // On recovery end, separate cleanly on the NEW side
+                let new_side = if f.x >= opp.x { 1.0 } else { -1.0 };
+                resolve_body_collision(f, opp, new_side);
+            } else {
+                resolve_body_collision(f, opp, prev_side);
+            }
             if f.state_timer <= 0.0 {
                 f.state = FighterState::Idle;
                 f.weave_slipped = false;
+                f.weave_is_pivot = false;
                 f.vx = 0.0;
             }
             return;
@@ -1013,10 +1058,17 @@ pub fn step_fighter(
             return;
         }
         if inp.weave {
-            let wdir = if inp.move_x != 0 { inp.move_x as f32 } else { f.facing };
-            if f.start_weave(wdir, false, events) {
-                consumed.1 = true;
-                return;
+            if inp.down {
+                if f.start_pivot_roll(events) {
+                    consumed.1 = true;
+                    return;
+                }
+            } else {
+                let wdir = if inp.move_x != 0 { inp.move_x as f32 } else { f.facing };
+                if f.start_weave(wdir, false, events) {
+                    consumed.1 = true;
+                    return;
+                }
             }
         }
         if let Some(atk) = inp.attack {
@@ -1145,10 +1197,23 @@ fn try_apply_hit(
         defender.armor_hits_left = defender.armor_hits_left.saturating_sub(1);
     }
 
+    let pivot_crushed = defender.state == FighterState::Weave && defender.weave_is_pivot;
+    if pivot_crushed {
+        defender.weave_is_pivot = false;
+        defender.stamina = (defender.stamina - 25.0).max(0.0);
+        defender.hit_vibrate = 12.0;
+        defender.flash_timer = 0.28;
+        events.push(CombatEvent::PivotCrush {
+            x: defender.x,
+            y: defender.y - 165.0,
+        });
+    }
+
     let is_counter = !armored_through
-        && defender.state == FighterState::Attack
-        && matches!(defender.move_phase, MovePhase::Startup | MovePhase::Active)
-        && !defender.current_move.map(|m| m.is_barrage()).unwrap_or(false);
+        && (pivot_crushed
+            || (defender.state == FighterState::Attack
+                && matches!(defender.move_phase, MovePhase::Startup | MovePhase::Active)
+                && !defender.current_move.map(|m| m.is_barrage()).unwrap_or(false)));
 
     let is_punish = !armored_through
         && defender.state == FighterState::Attack
@@ -1311,6 +1376,10 @@ fn try_apply_hit(
                 fighter_id: FighterId::Takamura,
             });
         }
+    } else if pivot_crushed {
+        dmg = (dmg * 1.75).round().max(1.0);
+        bonus_hitstun_f = 14;
+        attacker.stats.counters += 1;
     } else if is_counter {
         let mult = if attacker.config.id == FighterId::Miyata {
             1.65
@@ -1393,7 +1462,9 @@ fn try_apply_hit(
                 y: defender.y - 140.0,
             });
         } else {
-            let clinch_mult = if attacker.config.id == FighterId::Takamura && move_id == MoveId::Clinch {
+            let clinch_mult = if pivot_crushed {
+                1.4
+            } else if attacker.config.id == FighterId::Takamura && move_id == MoveId::Clinch {
                 3.2
             } else if heavy_stagger {
                 // Keep staggered opponent close for cash-out OR reset mixup!
