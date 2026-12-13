@@ -7,6 +7,8 @@ pub struct AudioEngine {
     _stream: Option<OutputStream>,
     handle: Option<OutputStreamHandle>,
     bgm_sink: Option<Sink>,
+    bgm_tracks: [Vec<f32>; 3],
+    current_bgm: usize,
     pub muted: bool,
     pub bgm_muted: bool,
     bgm_fighting: bool,
@@ -19,10 +21,14 @@ impl AudioEngine {
             Ok((s, h)) => (Some(s), Some(h)),
             Err(_) => (None, None),
         };
+        let bgm_tracks = [
+            Self::synth_stage_bgm(0),
+            Self::synth_stage_bgm(1),
+            Self::synth_stage_bgm(2),
+        ];
         let bgm_sink = handle.as_ref().and_then(|h| {
             let sink = Sink::try_new(h).ok()?;
-            let track = Self::synth_boxing_bgm();
-            sink.append(SamplesBuffer::new(1, SAMPLE_RATE, track).repeat_infinite());
+            sink.append(SamplesBuffer::new(1, SAMPLE_RATE, bgm_tracks[0].clone()).repeat_infinite());
             sink.set_volume(0.18);
             Some(sink)
         });
@@ -30,10 +36,30 @@ impl AudioEngine {
             _stream: stream,
             handle,
             bgm_sink,
+            bgm_tracks,
+            current_bgm: 0,
             muted: false,
             bgm_muted: false,
             bgm_fighting: false,
             rng_state: 0x1234_5678,
+        }
+    }
+
+    pub fn set_stage_bgm(&mut self, stage_idx: usize) {
+        let idx = stage_idx % 3;
+        if idx == self.current_bgm {
+            return;
+        }
+        self.current_bgm = idx;
+        if let Some(h) = &self.handle {
+            if let Some(old) = self.bgm_sink.take() {
+                old.stop();
+            }
+            if let Ok(sink) = Sink::try_new(h) {
+                sink.append(SamplesBuffer::new(1, SAMPLE_RATE, self.bgm_tracks[idx].clone()).repeat_infinite());
+                self.bgm_sink = Some(sink);
+                self.refresh_bgm_volume();
+            }
         }
     }
 
@@ -61,28 +87,68 @@ impl AudioEngine {
         }
     }
 
-    /// Synthesizes an energetic 8-bar 150 BPM anime boxing rock/brass BGM loop!
-    fn synth_boxing_bgm() -> Vec<f32> {
-        let bpm = 150.0f32;
-        let step_dur = 60.0 / bpm / 4.0; // 16th note = 0.10s
-        let total_steps = 64usize;       // 4 bars x 16 steps = 6.4s loop
+    /// Synthesizes 3 distinct full 8-bar anime boxing BGM loops (Korakuen Hall, Kamogawa Gym, Osaka Arena)!
+    fn synth_stage_bgm(stage_idx: usize) -> Vec<f32> {
+        let (bpm, bass_prog, lead_a, lead_b): (f32, [f32; 8], [Option<f32>; 32], [Option<f32>; 32]) = match stage_idx {
+            // 1: Kamogawa Gym — groovy 136 BPM A-minor training/sparring montage
+            1 => (
+                136.0,
+                [55.00, 65.41, 73.42, 65.41, 55.00, 73.42, 82.41, 73.42], // A1 C2 D2 C2 A1 D2 E2 D2
+                [
+                    Some(220.00), None, Some(261.63), None, Some(329.63), None, Some(293.66), None,
+                    Some(261.63), None, Some(220.00), None, Some(196.00), None, Some(220.00), None,
+                    Some(293.66), None, Some(329.63), None, Some(392.00), None, Some(329.63), None,
+                    Some(293.66), None, Some(261.63), None, Some(220.00), None, None, None,
+                ],
+                [
+                    Some(329.63), None, Some(392.00), None, Some(440.00), None, Some(392.00), Some(329.63),
+                    Some(293.66), None, Some(329.63), None, Some(261.63), None, None, None,
+                    Some(220.00), None, Some(261.63), None, Some(293.66), None, Some(329.63), None,
+                    Some(392.00), None, Some(329.63), None, Some(293.66), None, Some(261.63), None,
+                ],
+            ),
+            // 2: Osaka Arena — aggressive 162 BPM E-minor championship rock riff
+            2 => (
+                162.0,
+                [82.41, 82.41, 73.42, 65.41, 82.41, 98.00, 73.42, 61.74], // E2 E2 D2 C2 E2 G2 D2 B1
+                [
+                    Some(329.63), None, Some(392.00), Some(329.63), Some(493.88), None, Some(440.00), None,
+                    Some(392.00), None, Some(329.63), None, Some(293.66), None, Some(329.63), None,
+                    Some(329.63), None, Some(440.00), Some(493.88), Some(587.33), None, Some(493.88), None,
+                    Some(440.00), None, Some(392.00), None, Some(329.63), None, None, None,
+                ],
+                [
+                    Some(659.25), None, Some(587.33), None, Some(493.88), None, Some(587.33), Some(659.25),
+                    Some(783.99), None, Some(659.25), None, Some(587.33), None, Some(493.88), None,
+                    Some(440.00), None, Some(493.88), None, Some(587.33), None, Some(493.88), None,
+                    Some(440.00), None, Some(392.00), None, Some(329.63), None, Some(293.66), None,
+                ],
+            ),
+            // 0: Korakuen Hall — classic 150 BPM D-minor anime boxing anthem (8-bar A+B!)
+            _ => (
+                150.0,
+                [73.42, 65.41, 58.27, 65.41, 73.42, 87.31, 65.41, 55.00], // D2 C2 Bb1 C2 D2 F2 C2 A1
+                [
+                    Some(293.66), None, Some(349.23), None, Some(440.00), None, Some(392.00), Some(349.23),
+                    Some(440.00), None, None, Some(523.25), Some(587.33), None, Some(523.25), None,
+                    Some(440.00), None, Some(392.00), None, Some(349.23), None, Some(329.63), Some(349.23),
+                    Some(392.00), None, None, Some(349.23), Some(329.63), None, Some(293.66), None,
+                ],
+                [
+                    Some(233.08), None, Some(293.66), None, Some(349.23), None, Some(440.00), Some(392.00),
+                    Some(466.16), None, None, Some(440.00), Some(392.00), None, Some(349.23), None,
+                    Some(392.00), None, Some(440.00), None, Some(523.25), None, Some(587.33), Some(523.25),
+                    Some(659.25), None, Some(587.33), None, Some(523.25), None, Some(440.00), None,
+                ],
+            ),
+        };
+
+        let step_dur = 60.0 / bpm / 4.0;
+        let total_steps = 128usize; // 8 full bars (A -> B -> A' -> B'!)
         let total_samples = (total_steps as f32 * step_dur * SAMPLE_RATE as f32) as usize;
         let mut out = vec![0.0f32; total_samples];
 
-        // D-minor driving boxing riff (MIDI notes)
-        let bass_prog: [f32; 4] = [73.42, 65.41, 58.27, 65.41]; // D2, C2, Bb1, C2
-        let lead_notes: [Option<f32>; 64] = [
-            Some(293.66), None, Some(349.23), None, Some(440.00), None, Some(392.00), Some(349.23),
-            Some(440.00), None, None, Some(523.25), Some(587.33), None, Some(523.25), None,
-            Some(440.00), None, Some(392.00), None, Some(349.23), None, Some(329.63), Some(349.23),
-            Some(392.00), None, None, Some(349.23), Some(329.63), None, Some(293.66), None,
-            Some(233.08), None, Some(293.66), None, Some(349.23), None, Some(440.00), Some(392.00),
-            Some(466.16), None, None, Some(440.00), Some(392.00), None, Some(349.23), None,
-            Some(392.00), None, Some(440.00), None, Some(523.25), None, Some(587.33), Some(523.25),
-            Some(659.25), None, Some(587.33), None, Some(523.25), None, Some(440.00), None,
-        ];
-
-        let mut rng: u32 = 0xCAFE_BABE;
+        let mut rng: u32 = 0xCAFE_BABE ^ (stage_idx as u32 * 0x1337);
         let mut bass_ph = 0.0f32;
         let mut lead_ph = 0.0f32;
         let mut kick_ph = 0.0f32;
@@ -96,14 +162,19 @@ impl AudioEngine {
             let beat_step = step % 16;
 
             // Driving eighth-note rock bass
-            let bf = bass_prog[bar] * if beat_step % 4 == 2 { 2.0 } else { 1.0 };
+            let bf = bass_prog[bar % 8] * if beat_step % 4 == 2 { 2.0 } else { 1.0 };
             bass_ph += 2.0 * std::f32::consts::PI * bf / SAMPLE_RATE as f32;
             let bass_env = (1.0 - (local_t / step_dur)).powf(0.7);
             let bass = (bass_ph.sin() * 0.7 + (bass_ph * 2.0).sin() * 0.3) * 0.22 * bass_env;
 
-            // Punchy kick on 0, 6, 8, 14
+            // Punchy kick (double-kick fill on Osaka Arena!)
+            let kick_hit = if stage_idx == 2 {
+                matches!(beat_step, 0 | 3 | 6 | 8 | 11 | 14)
+            } else {
+                matches!(beat_step, 0 | 6 | 8 | 14)
+            };
             let mut kick = 0.0;
-            if matches!(beat_step, 0 | 6 | 8 | 14) {
+            if kick_hit {
                 let kenv = (1.0 - (local_t / 0.09).min(1.0)).powf(2.4);
                 let kf = 120.0 * (0.35_f32).powf((local_t / 0.09).min(1.0));
                 kick_ph += 2.0 * std::f32::consts::PI * kf / SAMPLE_RATE as f32;
@@ -112,7 +183,7 @@ impl AudioEngine {
                 kick_ph = 0.0;
             }
 
-            // Crisp snare on 4, 12 + hi-hat on even steps
+            // Crisp snare + hi-hat
             rng ^= rng << 13;
             rng ^= rng >> 17;
             rng ^= rng << 5;
@@ -125,9 +196,17 @@ impl AudioEngine {
                 0.0
             };
 
-            // Anime brass/synth lead melody
-            let lead = if let Some(lf) = lead_notes[step] {
-                lead_ph += 2.0 * std::f32::consts::PI * lf / SAMPLE_RATE as f32;
+            // A-section (bars 0-1, 4-5) vs B-section (bars 2-3, 6-7) melody!
+            let sec_step = step % 32;
+            let note = if (bar / 2) % 2 == 0 {
+                lead_a[sec_step]
+            } else {
+                lead_b[sec_step]
+            };
+            let lead = if let Some(lf) = note {
+                // Lift octave slightly on final 2 bars for hype!
+                let freq = if bar >= 6 && stage_idx != 1 { lf * 1.0 } else { lf };
+                lead_ph += 2.0 * std::f32::consts::PI * freq / SAMPLE_RATE as f32;
                 let lenv = (local_t * 40.0).min(1.0) * (1.0 - (local_t / (step_dur * 1.4)).min(1.0)).powf(0.8);
                 let saw = (lead_ph.sin() + 0.45 * (lead_ph * 2.0).sin() + 0.25 * (lead_ph * 3.0).sin()) * 0.55;
                 saw * 0.16 * lenv

@@ -915,6 +915,11 @@ impl GameApp {
     }
 
     fn enter_intro(&mut self) {
+        self.audio.set_stage_bgm(match self.stage {
+            StageId::KorakuenHall => 0,
+            StageId::KamogawaGym => 1,
+            StageId::OsakaArena => 2,
+        });
         let p_cfg = fighter_config_by_id(self.player_id, true);
         let opp_cfg = fighter_config_by_id(self.opponent_id, false);
         self.player = Fighter::new(p_cfg, 360.0, 1.0, true);
@@ -924,6 +929,11 @@ impl GameApp {
     }
 
     fn start_bout(&mut self) {
+        self.audio.set_stage_bgm(match self.stage {
+            StageId::KorakuenHall => 0,
+            StageId::KamogawaGym => 1,
+            StageId::OsakaArena => 2,
+        });
         let p_cfg = fighter_config_by_id(self.player_id, true);
         let mut opp_cfg = fighter_config_by_id(self.opponent_id, self.training_mode || self.local_2p_mode);
         let ai_diff = if self.training_mode {
@@ -1011,6 +1021,11 @@ impl GameApp {
         } else {
             Difficulty::Normal
         };
+        self.audio.set_stage_bgm(match self.stage {
+            StageId::KorakuenHall => 0,
+            StageId::KamogawaGym => 1,
+            StageId::OsakaArena => 2,
+        });
         let p_cfg = fighter_config_by_id(self.player_id, true);
         let mut opp_cfg = fighter_config_by_id(self.opponent_id, self.training_mode || self.local_2p_mode);
         let ai_diff = if self.training_mode {
@@ -3301,7 +3316,17 @@ impl GameApp {
                         Pose::Clinch
                     } else if mv.height == MoveHeight::Body {
                         Pose::BodyBlow
-                    } else if matches!(mid, MoveId::FlickerJab | MoveId::Gazelle | MoveId::JoltCounter | MoveId::Smash) {
+                    } else if matches!(
+                        mid,
+                        MoveId::FlickerJab
+                            | MoveId::Gazelle
+                            | MoveId::JoltCounter
+                            | MoveId::Smash
+                            | MoveId::WhiteFang
+                            | MoveId::HienFang
+                            | MoveId::ChampCross
+                            | MoveId::BeetleUpper
+                    ) {
                         Pose::Signature
                     } else if mid == MoveId::Jab {
                         Pose::Jab
@@ -3333,41 +3358,83 @@ impl GameApp {
             // Rest downed boxers cleanly on the ring floor plane (Sendo's lower glove/boot extends below his torso)
             offset_y = if f.config.id == FighterId::Sendo { 22.0 } else { 6.0 };
         } else {
-            let breathe = (f.anim_time * 7.5).sin() * 0.015;
+            let breathe = (f.anim_time * 7.2).sin() * 0.018;
             draw_h *= 1.0 + breathe;
-            draw_w *= 1.0 - breathe * 0.5;
+            draw_w *= 1.0 - breathe * 0.55;
 
             if f.state == FighterState::Walk {
                 let hop = f.walk_cycle.sin().abs();
-                offset_y = if f.walk_dir < 0 { -hop * 6.0 } else { -hop * 8.0 };
+                offset_y = if f.walk_dir < 0 { -hop * 6.5 } else { -hop * 9.0 };
+                offset_x = if f.walk_dir > 0 { 4.5 * hop } else { -3.5 * hop };
+                draw_h *= 1.0 - hop * 0.025;
+                draw_w *= 1.0 + hop * 0.02;
+            } else if f.state == FighterState::Blockstun {
+                let recoil = (f.state_timer / 0.25).clamp(0.0, 1.0);
+                draw_w *= 1.0 - 0.07 * recoil;
+                draw_h *= 1.0 + 0.05 * recoil;
+                offset_x = -12.0 * recoil;
             } else if f.is_guarding() && f.guard_low && !self.sprites.has_pose(f.config.id, Pose::BodyGuard) {
-                // Distinct tucked Body-Guard silhouette when using base 6 poses!
                 draw_h *= 0.87;
                 draw_w *= 1.06;
                 offset_y = 6.0;
             } else if f.state == FighterState::Weave {
-                draw_h *= 0.85;
-                draw_w *= 1.08;
-                offset_x = 14.0;
-            } else if f.state == FighterState::Attack && f.move_phase == MovePhase::Startup {
-                draw_h *= 0.94;
-                offset_x = -10.0;
-            } else if f.state == FighterState::Attack && f.move_phase == MovePhase::Active {
-                if f.current_move.map(|m| m.is_barrage()).unwrap_or(false) {
-                    let sway = (f.anim_time * 26.0).sin();
-                    offset_x = sway * 26.0;
-                    draw_h *= 0.92 + (f.anim_time * 26.0).cos().abs() * 0.07;
-                } else {
-                    let is_body_atk = f.current_move.map(|m| get_move(m).height == MoveHeight::Body).unwrap_or(false);
-                    if is_body_atk && !self.sprites.has_pose(f.config.id, Pose::BodyBlow) {
-                        draw_h *= 0.88;
-                        offset_y = 8.0;
+                let total = (f.config.weave_dur_f * FRAME).max(0.01);
+                let u = (1.0 - f.state_timer / total).clamp(0.0, 1.0);
+                let dip = (u * std::f32::consts::PI).sin();
+                draw_h *= 1.0 - 0.16 * dip;
+                draw_w *= 1.0 + 0.09 * dip;
+                offset_x = (f.weave_dir * f.facing) * 16.0 * dip;
+                offset_y = 8.0 * dip;
+            } else if f.state == FighterState::Attack {
+                let mv_opt = f.current_move.map(get_move);
+                let is_heavy = mv_opt.map(|m| m.hit_type != HitType::Light).unwrap_or(false);
+                match f.move_phase {
+                    MovePhase::Startup => {
+                        let dur = mv_opt.map(|m| m.startup()).unwrap_or(0.15).max(0.01);
+                        let p = (1.0 - f.move_timer / dur).clamp(0.0, 1.0);
+                        let coil = p * p;
+                        let amt = if is_heavy { 1.0 } else { 0.55 };
+                        draw_h *= 1.0 - 0.065 * coil * amt;
+                        draw_w *= 1.0 - 0.04 * coil * amt;
+                        offset_x = -13.0 * coil * amt;
+                        offset_y = 4.0 * coil * amt;
                     }
-                    offset_x = 10.0;
-                    draw_w *= 1.03;
+                    MovePhase::Active => {
+                        if f.current_move.map(|m| m.is_barrage()).unwrap_or(false) {
+                            let sway = (f.anim_time * 28.0).sin();
+                            offset_x = sway * 26.0;
+                            draw_h *= 0.92 + (f.anim_time * 28.0).cos().abs() * 0.07;
+                            draw_w *= 1.05;
+                        } else {
+                            let dur = mv_opt.map(|m| m.active()).unwrap_or(0.08).max(0.01);
+                            let snap = (f.move_timer / dur).clamp(0.0, 1.0).powf(0.5);
+                            let amt = if is_heavy { 1.0 } else { 0.6 };
+                            let is_body_atk = mv_opt.map(|m| m.height == MoveHeight::Body).unwrap_or(false);
+                            if is_body_atk && !self.sprites.has_pose(f.config.id, Pose::BodyBlow) {
+                                draw_h *= 0.88;
+                                offset_y = 8.0;
+                            }
+                            offset_x = 16.0 * snap * amt;
+                            draw_w *= 1.0 + 0.095 * snap * amt;
+                            draw_h *= 1.0 - 0.045 * snap * amt;
+                        }
+                    }
+                    MovePhase::Recovery => {
+                        let dur = mv_opt.map(|m| m.recovery()).unwrap_or(0.25).max(0.01);
+                        let rem = (f.move_timer / dur).clamp(0.0, 1.0);
+                        let ease = rem * rem;
+                        let amt = if is_heavy { 1.0 } else { 0.5 };
+                        offset_x = 8.0 * ease * amt;
+                        draw_w *= 1.0 + 0.04 * ease * amt;
+                        draw_h *= 1.0 - 0.02 * ease * amt;
+                    }
+                    MovePhase::None => {}
                 }
             } else if f.state == FighterState::Hitstun {
-                offset_x = -12.0;
+                let recoil = (f.state_timer / 0.35).clamp(0.0, 1.0).powf(0.65);
+                offset_x = -18.0 * recoil;
+                draw_w *= 1.0 - 0.09 * recoil;
+                draw_h *= 1.0 + 0.06 * recoil;
             }
         }
 
@@ -4647,6 +4714,26 @@ impl GameApp {
         draw_rectangle(0.0, 0.0, VIRTUAL_W, VIRTUAL_H, Color::new(0.06, 0.06, 0.08, 0.84));
         draw_rectangle(170.0, 96.0, 760.0, 410.0, PAPER);
         draw_rectangle_lines(170.0, 96.0, 760.0, 410.0, 5.0, INK);
+
+        // Manga Bout Performance Rank stamp (S / A / B / C)!
+        let score: i32 = if self.last_player_won { 60 } else { 15 }
+            + (self.player.stats.counters as i32 * 8)
+            + (self.player.stats.weaves as i32 * 5)
+            + (self.player.stats.max_combo as i32 * 6)
+            - (self.player.knockdowns as i32 * 18);
+        let (rank_lbl, rank_col) = if self.last_player_won && score >= 95 && self.player.knockdowns == 0 {
+            ("S", GOLD)
+        } else if self.last_player_won && score >= 75 {
+            ("A", CRIMSON)
+        } else if score >= 45 {
+            ("B", DARKBLUE)
+        } else {
+            ("C", GRAY)
+        };
+        draw_rectangle(842.0, 112.0, 68.0, 72.0, INK);
+        draw_rectangle_lines(842.0, 112.0, 68.0, 72.0, 3.0, rank_col);
+        self.txt("RANK", 854.0, 130.0, 14.0, PAPER);
+        self.txt(rank_lbl, 862.0, 174.0, 46.0, rank_col);
 
         let is_champ = self.last_player_won
             && self.tournament_mode
