@@ -255,6 +255,7 @@ pub struct Fighter {
     pub weave_is_pivot: bool,
     pub weave_elapsed: f32,
     pub weave_origin_side: f32,
+    pub weave_origin_x: f32,
     pub dizzy_stunned: bool,
 
     pub combo_taken: u32,
@@ -319,6 +320,7 @@ impl Fighter {
             weave_is_pivot: false,
             weave_elapsed: 0.0,
             weave_origin_side: -facing,
+            weave_origin_x: start_x,
             dizzy_stunned: false,
             combo_taken: 0,
             combo_display: 0,
@@ -416,6 +418,7 @@ impl Fighter {
         self.weave_is_pivot = false;
         self.weave_elapsed = 0.0;
         self.weave_origin_side = -self.facing;
+        self.weave_origin_x = self.x;
         self.dizzy_stunned = false;
         self.current_move = None;
         self.move_phase = MovePhase::None;
@@ -973,6 +976,7 @@ pub fn step_fighter(
                     let wdir = if inp.move_x != 0 { inp.move_x as f32 } else { f.facing };
                     if f.start_weave(wdir, true, events) {
                         f.weave_origin_side = prev_side;
+                        f.weave_origin_x = f.x;
                         f.cancel_flash_timer = if was_spirit_step { 0.22 } else { 0.12 };
                         if was_spirit_step && opp.state == FighterState::Hitstun {
                             // Spirit Step adds +4f bonus hitstun for expressive combo routes & resets!
@@ -1091,6 +1095,7 @@ pub fn step_fighter(
             let wdir = if inp.move_x != 0 { inp.move_x as f32 } else { f.facing };
             if f.start_weave(wdir, false, events) {
                 f.weave_origin_side = prev_side;
+                f.weave_origin_x = f.x;
                 consumed.1 = true;
                 return;
             }
@@ -1205,8 +1210,18 @@ fn try_apply_hit(
         } else {
             -attacker.facing
         };
-        defender.x = (attacker.x + origin_side * 108.0).clamp(RING_LEFT, RING_RIGHT);
-        defender.vx = origin_side * 660.0;
+        let target_x = defender.weave_origin_x.clamp(RING_LEFT, RING_RIGHT);
+        let start_x = (attacker.x + origin_side * 74.0).clamp(RING_LEFT, RING_RIGHT);
+        defender.x = start_x;
+        // Exact Hitstun friction integral: total slide = vx / ln(50) ~= vx / 3.912 -> lands right at weave_origin_x!
+        let need_dx = target_x - start_x;
+        let throw_vx = if need_dx * origin_side > 0.0 {
+            let exact = (need_dx * 3.95).abs().max(380.0).min(1500.0);
+            origin_side * exact
+        } else {
+            origin_side * 380.0
+        };
+        defender.vx = throw_vx;
         attacker.facing = origin_side;
         defender.facing = -origin_side;
         defender.state = FighterState::Hitstun;
