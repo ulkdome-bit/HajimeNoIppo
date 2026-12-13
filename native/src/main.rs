@@ -20,8 +20,8 @@ use data::{
 };
 use debuglog::{DebugLogger, MatchResultLog};
 use fighter::{
-    hurtbox_extension, step_fighter, CombatEvent, Fighter, FighterInput, FighterState, FrameTickTag,
-    MovePhase,
+    combo_scale_for, hurtbox_extension, step_fighter, CombatEvent, Fighter, FighterInput,
+    FighterState, FrameTickTag, MovePhase,
 };
 use input::{
     action_index, key_to_str, pad_to_icon_key, pad_to_label_for, ActionId, ControllerBrand,
@@ -209,6 +209,8 @@ struct GameApp {
     training_idle_timer: f32,
     training_combo_dmg: i32,
     training_combo_hits: u32,
+    training_last_hit_dmg: i32,
+    training_last_scale_pct: i32,
     dummy_was_hit: bool,
     dummy_recording: bool,
     dummy_playing: bool,
@@ -339,6 +341,8 @@ impl GameApp {
             training_idle_timer: 0.0,
             training_combo_dmg: 0,
             training_combo_hits: 0,
+            training_last_hit_dmg: 0,
+            training_last_scale_pct: 100,
             dummy_was_hit: false,
             dummy_recording: false,
             dummy_playing: false,
@@ -1405,6 +1409,9 @@ impl GameApp {
                                 self.training_combo_dmg += dmg;
                                 self.training_combo_hits = combo;
                             }
+                            self.training_last_hit_dmg = dmg;
+                            self.training_last_scale_pct =
+                                (combo_scale_for(combo, mv.is_super()) * 100.0).round() as i32;
                         }
                         self.last_frame_info = Some(FrameInfo {
                             name: md.name, s: md.startup_f, a: md.active_f, r: md.recovery_f,
@@ -3198,9 +3205,11 @@ impl GameApp {
                 self.draw_tutorial_hud();
             } else if self.trial_mode {
                 self.draw_trial_hud();
+                self.draw_combo_stats_box();
             } else {
                 self.draw_training_hud();
                 self.draw_input_history();
+                self.draw_combo_stats_box();
             }
         }
         if let Some(sess) = &self.net_session {
@@ -4695,6 +4704,43 @@ impl GameApp {
                 self.draw_pad_icon("LeftTrigger", VIRTUAL_W - 78.0, box_y + 46.0, 38.0);
             }
         }
+    }
+
+    fn draw_combo_stats_box(&self) {
+        let bx = VIRTUAL_W - 236.0;
+        let by = 114.0;
+        let bw = 222.0;
+        let bh = 88.0;
+        draw_rectangle(bx, by, bw, bh, Color::new(0.06, 0.06, 0.09, 0.86));
+        draw_rectangle_lines(bx, by, bw, bh, 2.0, GOLD);
+        self.txt(
+            &format!("COMBO DMG:  {}", self.training_combo_dmg),
+            bx + 12.0,
+            by + 24.0,
+            18.0,
+            GOLD,
+        );
+        self.txt(
+            &format!("HITS: {}   |   LAST: {}", self.training_combo_hits, self.training_last_hit_dmg),
+            bx + 12.0,
+            by + 48.0,
+            15.5,
+            PAPER,
+        );
+        let sc_col = if self.training_last_scale_pct >= 80 {
+            GREEN
+        } else if self.training_last_scale_pct >= 50 {
+            GOLD
+        } else {
+            CRIMSON
+        };
+        self.txt(
+            &format!("LAST HIT SCALING: {}%", self.training_last_scale_pct),
+            bx + 12.0,
+            by + 74.0,
+            15.5,
+            sc_col,
+        );
     }
 
     fn draw_training_hud(&self) {

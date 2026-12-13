@@ -6,6 +6,15 @@ use serde::Serialize;
 
 const COMBO_SCALING: [f32; 6] = [1.0, 0.80, 0.64, 0.50, 0.40, 0.32];
 
+pub fn combo_scale_for(combo: u32, is_super: bool) -> f32 {
+    let idx = ((combo as usize).saturating_sub(1)).min(COMBO_SCALING.len() - 1);
+    if is_super {
+        COMBO_SCALING[idx].max(0.50)
+    } else {
+        COMBO_SCALING[idx]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FighterState {
     Idle,
@@ -1273,12 +1282,7 @@ fn try_apply_hit(
         attacker.stats.max_combo = attacker.stats.max_combo.max(defender.combo_taken);
     }
 
-    let scale_idx = ((defender.combo_taken as usize).saturating_sub(1)).min(COMBO_SCALING.len() - 1);
-    let combo_scale = if move_id.is_super() {
-        COMBO_SCALING[scale_idx].max(0.50)
-    } else {
-        COMBO_SCALING[scale_idx]
-    };
+    let combo_scale = combo_scale_for(defender.combo_taken, move_id.is_super());
     let mut dmg = mv.damage * low_stamina_pen * combo_scale;
     // Ippo Engine Rev: +15% damage on heavy/super punches!
     if attacker.config.id == FighterId::Ippo && attacker.engine_rev_timer > 0.0 && mv.hit_type != HitType::Light {
