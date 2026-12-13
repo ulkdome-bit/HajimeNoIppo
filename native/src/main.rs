@@ -113,6 +113,7 @@ impl TrialStep {
 enum Screen {
     Title,
     Select,
+    Trials,
     Online,
     Intro,
     Fighting,
@@ -192,8 +193,9 @@ struct GameApp {
     tutorial_jab_timer: f32,
     trial_mode: bool,
     trial_char_idx: usize,
+    trial_variant_idx: usize,
     trial_step_idx: usize,
-    trial_cleared: [bool; 6],
+    trial_cleared: [[bool; 2]; 6],
     trial_clear_timer: f32,
     local_2p_mode: bool,
     dummy_mode: DummyMode,
@@ -318,8 +320,9 @@ impl GameApp {
             tutorial_jab_timer: 0.0,
             trial_mode: false,
             trial_char_idx: 0,
+            trial_variant_idx: 0,
             trial_step_idx: 0,
-            trial_cleared: [false; 6],
+            trial_cleared: [[false; 2]; 6],
             trial_clear_timer: 0.0,
             local_2p_mode: false,
             dummy_mode: DummyMode::GuardAfterHit,
@@ -581,8 +584,8 @@ impl GameApp {
         }
     }
 
-    fn trial_spec(fid: FighterId) -> (&'static str, &'static str, &'static [TrialStep]) {
-        const IPPO_STEPS: [TrialStep; 6] = [
+    fn trial_spec(fid: FighterId, variant: usize) -> (&'static str, &'static str, &'static [TrialStep]) {
+        const IPPO_1: [TrialStep; 6] = [
             TrialStep::Move(MoveId::Liver),
             TrialStep::Move(MoveId::Gazelle),
             TrialStep::SpiritStep,
@@ -590,7 +593,16 @@ impl GameApp {
             TrialStep::Move(MoveId::Gazelle),
             TrialStep::Move(MoveId::Dempsey),
         ];
-        const MIYATA_STEPS: [TrialStep; 6] = [
+        const IPPO_2: [TrialStep; 7] = [
+            TrialStep::Move(MoveId::Gazelle),
+            TrialStep::Move(MoveId::Liver),
+            TrialStep::Move(MoveId::Gazelle),
+            TrialStep::SpiritStep,
+            TrialStep::Move(MoveId::Liver),
+            TrialStep::Move(MoveId::Gazelle),
+            TrialStep::Move(MoveId::Dempsey),
+        ];
+        const MIYATA_1: [TrialStep; 6] = [
             TrialStep::Move(MoveId::Jab),
             TrialStep::Move(MoveId::JoltCounter),
             TrialStep::SpiritStep,
@@ -598,21 +610,47 @@ impl GameApp {
             TrialStep::Move(MoveId::JoltCounter),
             TrialStep::Move(MoveId::RedLightning),
         ];
-        const MASHIBA_STEPS: [TrialStep; 5] = [
+        const MIYATA_2: [TrialStep; 7] = [
+            TrialStep::Move(MoveId::JoltCounter),
+            TrialStep::Move(MoveId::BodyCounter),
+            TrialStep::Move(MoveId::JoltCounter),
+            TrialStep::SpiritStep,
+            TrialStep::Move(MoveId::BodyCounter),
+            TrialStep::Move(MoveId::JoltCounter),
+            TrialStep::Move(MoveId::RedLightning),
+        ];
+        const MASHIBA_1: [TrialStep; 5] = [
             TrialStep::Move(MoveId::FlickerJab),
             TrialStep::Move(MoveId::LowFlicker),
             TrialStep::Move(MoveId::FlickerJab),
             TrialStep::Move(MoveId::ChoppingRight),
             TrialStep::Move(MoveId::ReaperBarrage),
         ];
-        const SENDO_STEPS: [TrialStep; 5] = [
+        const MASHIBA_2: [TrialStep; 6] = [
+            TrialStep::Move(MoveId::WhipUpper),
+            TrialStep::Move(MoveId::ChoppingRight),
+            TrialStep::SpiritStep,
+            TrialStep::Move(MoveId::WhipUpper),
+            TrialStep::Move(MoveId::ChoppingRight),
+            TrialStep::Move(MoveId::ReaperBarrage),
+        ];
+        const SENDO_1: [TrialStep; 5] = [
             TrialStep::Move(MoveId::TigerBody),
             TrialStep::Move(MoveId::Smash),
             TrialStep::Move(MoveId::TigerBody),
             TrialStep::Move(MoveId::Smash),
             TrialStep::Move(MoveId::TigerSmash),
         ];
-        const VOLG_STEPS: [TrialStep; 6] = [
+        const SENDO_2: [TrialStep; 7] = [
+            TrialStep::Move(MoveId::Smash),
+            TrialStep::Move(MoveId::TigerBody),
+            TrialStep::Move(MoveId::Smash),
+            TrialStep::SpiritStep,
+            TrialStep::Move(MoveId::TigerBody),
+            TrialStep::Move(MoveId::Smash),
+            TrialStep::Move(MoveId::TigerSmash),
+        ];
+        const VOLG_1: [TrialStep; 6] = [
             TrialStep::Move(MoveId::BodyJab),
             TrialStep::Move(MoveId::WolfUpper),
             TrialStep::Move(MoveId::WhiteFang),
@@ -620,7 +658,18 @@ impl GameApp {
             TrialStep::Move(MoveId::WolfUpper),
             TrialStep::Move(MoveId::HienFang),
         ];
-        const TAKAMURA_STEPS: [TrialStep; 6] = [
+        const VOLG_2: [TrialStep; 9] = [
+            TrialStep::Move(MoveId::WolfUpper),
+            TrialStep::Move(MoveId::WhiteFang),
+            TrialStep::Move(MoveId::BodyJab),
+            TrialStep::Move(MoveId::WolfUpper),
+            TrialStep::Move(MoveId::WhiteFang),
+            TrialStep::SpiritStep,
+            TrialStep::Move(MoveId::WolfUpper),
+            TrialStep::Move(MoveId::WhiteFang),
+            TrialStep::Move(MoveId::HienFang),
+        ];
+        const TAKAMURA_1: [TrialStep; 6] = [
             TrialStep::Move(MoveId::Clinch),
             TrialStep::Move(MoveId::HawkBody),
             TrialStep::Move(MoveId::ChampCross),
@@ -628,41 +677,31 @@ impl GameApp {
             TrialStep::Move(MoveId::ChampCross),
             TrialStep::Move(MoveId::BeetleUpper),
         ];
-        match fid {
-            FighterId::Ippo => (
-                "IPPO — BODY <-> OVERHEAD MOMENTUM BLENDER",
-                "[K] -> [L] -> [SPACE] -> [K] -> [L] -> [I]",
-                &IPPO_STEPS,
-            ),
-            FighterId::Miyata => (
-                "MIYATA — SPEED-SKIP JOLT COUNTER",
-                "[J] -> [L] -> [SPACE] -> [K] -> [L] -> [I]",
-                &MIYATA_STEPS,
-            ),
-            FighterId::Mashiba => (
-                "MASHIBA — HIGH/LOW/HIGH REAPER WHIP",
-                "[J] -> [S+J] -> [J] -> [L] -> [I]",
-                &MASHIBA_STEPS,
-            ),
-            FighterId::Sendo => (
-                "SENDO — CORNER ROPE-BOUNCE DOUBLE SMASH",
-                "[K] -> [L] (Rope Bounce!) -> [K] -> [L] -> [I]",
-                &SENDO_STEPS,
-            ),
-            FighterId::Volg => (
-                "VOLG — TECHNICAL REVERSE-BEAT WHITE FANG",
-                "[S+J] -> [K] -> [L] -> [S+J] -> [K] -> [I]",
-                &VOLG_STEPS,
-            ),
-            FighterId::Takamura => (
-                "TAKAMURA — CLINCH-PEEL HEAVYWEIGHT NUKE",
-                "[G / LB] -> [K] -> [L] -> [SPACE] -> [L] -> [I]",
-                &TAKAMURA_STEPS,
-            ),
+        const TAKAMURA_2: [TrialStep; 5] = [
+            TrialStep::Move(MoveId::ChampCross),
+            TrialStep::SpiritStep,
+            TrialStep::Move(MoveId::HawkBody),
+            TrialStep::Move(MoveId::ChampCross),
+            TrialStep::Move(MoveId::BeetleUpper),
+        ];
+
+        match (fid, variant % 2) {
+            (FighterId::Ippo, 0) => ("T1: BODY/OVERHEAD BLENDER", "[K]->[L]->[SPACE]->[K]->[L]->[I]", &IPPO_1),
+            (FighterId::Ippo, _) => ("T2: MAX PUNISH (~110 DMG)", "[L]->[K]->[L]->[SPACE]->[K]->[L]->[I]", &IPPO_2),
+            (FighterId::Miyata, 0) => ("T1: SPEED-SKIP JOLT", "[J]->[L]->[SPACE]->[K]->[L]->[I]", &MIYATA_1),
+            (FighterId::Miyata, _) => ("T2: MAX PUNISH (96 DMG)", "[L]->[K]->[L]->[SPACE]->[K]->[L]->[I]", &MIYATA_2),
+            (FighterId::Mashiba, 0) => ("T1: HIGH/LOW REAPER WHIP", "[J]->[S+J]->[J]->[L]->[I]", &MASHIBA_1),
+            (FighterId::Mashiba, _) => ("T2: MAX PUNISH (~100 DMG)", "[K]->[L]->[SPACE]->[K]->[L]->[I]", &MASHIBA_2),
+            (FighterId::Sendo, 0) => ("T1: CORNER DOUBLE SMASH", "[K]->[L] (RB)->[K]->[L]->[I]", &SENDO_1),
+            (FighterId::Sendo, _) => ("T2: MAX PUNISH (122 DMG)", "[L] (RB)->[K]->[L]->[SPACE]->[K]->[L]->[I]", &SENDO_2),
+            (FighterId::Volg, 0) => ("T1: REVERSE-BEAT WHITE FANG", "[S+J]->[K]->[L]->[S+J]->[K]->[I]", &VOLG_1),
+            (FighterId::Volg, _) => ("T2: TRIPLE WHITE FANG (~114)", "[K]->[L]->[S+J]->[K]->[L]->[SPACE]->[K]->[L]->[I]", &VOLG_2),
+            (FighterId::Takamura, 0) => ("T1: CLINCH HEAVYWEIGHT NUKE", "[G]->[K]->[L]->[SPACE]->[L]->[I]", &TAKAMURA_1),
+            (FighterId::Takamura, _) => ("T2: MAX PUNISH (106 DMG)", "[L]->[SPACE]->[K]->[L]->[I]", &TAKAMURA_2),
         }
     }
 
-    fn start_combo_trials(&mut self) {
+    fn start_combo_trial(&mut self, char_idx: usize, variant: usize) {
         self.tournament_mode = false;
         self.training_mode = true;
         self.tutorial_mode = false;
@@ -670,13 +709,14 @@ impl GameApp {
         self.local_2p_mode = false;
         self.net_session = None;
         self.stage = StageId::KamogawaGym;
-        self.trial_cleared = [false; 6];
-        self.setup_trial_char(0);
+        self.setup_trial_char(char_idx, variant);
     }
 
-    fn setup_trial_char(&mut self, idx: usize) {
+    fn setup_trial_char(&mut self, idx: usize, variant: usize) {
         let idx = idx % ALL_FIGHTER_IDS.len();
+        let variant = variant % 2;
         self.trial_char_idx = idx;
+        self.trial_variant_idx = variant;
         self.trial_step_idx = 0;
         self.trial_clear_timer = 0.0;
         self.dummy_recording = false;
@@ -691,7 +731,6 @@ impl GameApp {
         self.opponent_id = opp_id;
         self.start_bout();
 
-        // Position each boxer ideally for their signature route (corner for Sendo Rope Bounce, clinch range for Takamura!)
         let (px, ox) = match fid {
             FighterId::Sendo => (835.0, 950.0),
             FighterId::Takamura => (845.0, 920.0),
@@ -707,7 +746,7 @@ impl GameApp {
         self.opponent.hp_trail = self.opponent.max_hp;
         self.input.clear_buffer();
 
-        let (title, _, _) = Self::trial_spec(fid);
+        let (title, _, _) = Self::trial_spec(fid, variant);
         self.trigger_banner(title, GOLD, 1.1);
     }
 
@@ -716,7 +755,7 @@ impl GameApp {
             return;
         }
         let fid = ALL_FIGHTER_IDS[self.trial_char_idx];
-        let (_, _, steps) = Self::trial_spec(fid);
+        let (_, _, steps) = Self::trial_spec(fid, self.trial_variant_idx);
         if self.trial_step_idx >= steps.len() {
             return;
         }
@@ -731,7 +770,7 @@ impl GameApp {
         if matched {
             self.trial_step_idx += 1;
             if self.trial_step_idx >= steps.len() {
-                self.trial_cleared[self.trial_char_idx] = true;
+                self.trial_cleared[self.trial_char_idx][self.trial_variant_idx] = true;
                 self.trial_clear_timer = 1.45;
                 self.audio.play_bell(2);
                 self.trigger_banner("COMBO TRIAL CLEAR!!", GREEN, 1.35);
@@ -1745,8 +1784,8 @@ impl GameApp {
                 if self.trial_clear_timer > 0.0 {
                     self.trial_clear_timer = (self.trial_clear_timer - dt).max(0.0);
                     if self.trial_clear_timer == 0.0 {
-                        let next = (self.trial_char_idx + 1) % ALL_FIGHTER_IDS.len();
-                        self.setup_trial_char(next);
+                        let next_linear = (self.trial_char_idx * 2 + self.trial_variant_idx + 1) % 12;
+                        self.setup_trial_char(next_linear / 2, next_linear % 2);
                     }
                 } else if self.trial_step_idx > 0 && self.opponent.state != FighterState::Hitstun {
                     // Combo dropped — reset progress so it must be landed as a true combo!
@@ -1933,11 +1972,16 @@ impl GameApp {
                 }
             } else if self.trial_mode {
                 if is_key_pressed(KeyCode::Tab) {
-                    let next = (self.trial_char_idx + 1) % ALL_FIGHTER_IDS.len();
-                    self.setup_trial_char(next);
+                    let next_linear = (self.trial_char_idx * 2 + self.trial_variant_idx + 1) % 12;
+                    self.setup_trial_char(next_linear / 2, next_linear % 2);
                 }
                 if is_key_pressed(KeyCode::R) {
-                    self.setup_trial_char(self.trial_char_idx);
+                    self.setup_trial_char(self.trial_char_idx, self.trial_variant_idx);
+                }
+                if is_key_pressed(KeyCode::Backspace) {
+                    self.menu_idx = self.trial_char_idx * 2 + self.trial_variant_idx;
+                    self.screen = Screen::Trials;
+                    return;
                 }
                 if is_key_pressed(KeyCode::M) {
                     self.prev_screen_before_movelist = Screen::Fighting;
@@ -2178,7 +2222,8 @@ impl GameApp {
                             self.start_tutorial();
                         }
                         5 => {
-                            self.start_combo_trials();
+                            self.screen = Screen::Trials;
+                            self.menu_idx = 0;
                         }
                         6 => {
                             self.tournament_mode = false;
@@ -2410,6 +2455,67 @@ impl GameApp {
                     } else {
                         self.screen = Screen::Title;
                         self.menu_idx = 0;
+                    }
+                }
+            }
+            Screen::Trials => {
+                // 0..=11: 6 Boxers x 2 Trials (6 rows x 2 cols), 12: Back
+                let count = 13usize;
+                let step = if nav.nav_x != 0 {
+                    nav.nav_x
+                } else if nav.nav_y != 0 {
+                    if self.menu_idx == 12 {
+                        if nav.nav_y < 0 { -2 } else { 1 }
+                    } else {
+                        nav.nav_y * 2
+                    }
+                } else {
+                    0
+                };
+                if step != 0 {
+                    self.menu_idx = ((self.menu_idx as i32 + step as i32).rem_euclid(count as i32)) as usize;
+                    self.audio.play_step(false);
+                }
+                let mut mouse_confirm = false;
+                if mouse_moved || left_click {
+                    for row in 0..6usize {
+                        let ry = 112.0 + row as f32 * 64.0;
+                        for col in 0..2usize {
+                            let idx = row * 2 + col;
+                            let rx = 250.0 + col as f32 * 392.0;
+                            if Self::pt_in(mx, my, rx, ry, 376.0, 56.0) {
+                                if self.menu_idx != idx {
+                                    self.menu_idx = idx;
+                                    self.audio.play_step(false);
+                                }
+                                if left_click {
+                                    mouse_confirm = true;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    if Self::pt_in(mx, my, 430.0, 504.0, 240.0, 42.0) {
+                        if self.menu_idx != 12 {
+                            self.menu_idx = 12;
+                            self.audio.play_step(false);
+                        }
+                        if left_click {
+                            mouse_confirm = true;
+                        }
+                    }
+                }
+                if back_pressed {
+                    self.screen = Screen::Title;
+                    self.menu_idx = 5;
+                } else if nav.confirm || mouse_confirm {
+                    if self.menu_idx == 12 {
+                        self.screen = Screen::Title;
+                        self.menu_idx = 5;
+                    } else {
+                        let cidx = self.menu_idx / 2;
+                        let vidx = self.menu_idx % 2;
+                        self.start_combo_trial(cidx, vidx);
                     }
                 }
             }
@@ -2905,6 +3011,7 @@ impl GameApp {
         match self.screen {
             Screen::Title => self.draw_title_overlay(),
             Screen::Select => self.draw_select_overlay(),
+            Screen::Trials => self.draw_trials_overlay(),
             Screen::Online => self.draw_online_overlay(),
             Screen::Replays => self.draw_replays_overlay(),
             Screen::Intro => self.draw_intro_overlay(),
@@ -4094,32 +4201,128 @@ impl GameApp {
         self.draw_menu_button(370.0, 440.0, 360.0, 54.0, "STEP INTO THE RING [A / ENTER]", true, true);
     }
 
+    fn draw_trials_overlay(&self) {
+        draw_rectangle(0.0, 0.0, VIRTUAL_W, VIRTUAL_H, Color::new(0.06, 0.06, 0.08, 0.86));
+        draw_rectangle(56.0, 28.0, 988.0, 540.0, PAPER);
+        draw_rectangle_lines(56.0, 28.0, 988.0, 540.0, 5.0, INK);
+
+        let cleared_count: usize = self
+            .trial_cleared
+            .iter()
+            .flat_map(|r| r.iter())
+            .filter(|&&c| c)
+            .count();
+        self.txt("COMBO TRIALS  —  SELECT A BOXER & ROUTE", 84.0, 74.0, 32.0, INK);
+        self.txt(
+            &format!("CLEARED: {} / 12", cleared_count),
+            830.0,
+            74.0,
+            24.0,
+            if cleared_count == 12 { GREEN } else { CRIMSON },
+        );
+        self.txt("TRIAL 1: Practical Confirm / Style Route", 252.0, 102.0, 16.0, DARKBLUE);
+        self.txt("TRIAL 2: True Max-Damage Optimal Punish", 644.0, 102.0, 16.0, CRIMSON);
+
+        for (row, &fid) in ALL_FIGHTER_IDS.iter().enumerate() {
+            let cfg = fighter_config_by_id(fid, true);
+            let ry = 112.0 + row as f32 * 64.0;
+
+            // Boxer portrait & name badge on left
+            draw_rectangle(78.0, ry, 162.0, 56.0, Color::new(0.10, 0.10, 0.13, 1.0));
+            draw_rectangle_lines(78.0, ry, 162.0, 56.0, 2.0, cfg.accent);
+            if let Some(p) = self.sprites.get_portrait(fid) {
+                draw_texture_ex(
+                    p,
+                    82.0,
+                    ry + 4.0,
+                    WHITE,
+                    DrawTextureParams { dest_size: Some(vec2(46.0, 48.0)), ..Default::default() },
+                );
+            }
+            self.txt(cfg.short_name, 136.0, ry + 28.0, 18.0, WHITE);
+            let row_clears = self.trial_cleared[row].iter().filter(|&&c| c).count();
+            self.txt(
+                &format!("{}/2 CLEAR", row_clears),
+                136.0,
+                ry + 47.0,
+                13.0,
+                if row_clears == 2 { GREEN } else { GOLD },
+            );
+
+            // 2 Trial cards for this boxer
+            for col in 0..2usize {
+                let idx = row * 2 + col;
+                let rx = 250.0 + col as f32 * 392.0;
+                let sel = self.menu_idx == idx;
+                let done = self.trial_cleared[row][col];
+                let (title, hint, steps) = Self::trial_spec(fid, col);
+
+                let bg = if sel {
+                    Color::new(1.0, 0.95, 0.84, 1.0)
+                } else if done {
+                    Color::new(0.88, 0.98, 0.90, 1.0)
+                } else {
+                    WHITE
+                };
+                let border = if sel {
+                    CRIMSON
+                } else if done {
+                    GREEN
+                } else {
+                    INK
+                };
+                draw_rectangle(rx, ry, 376.0, 56.0, bg);
+                draw_rectangle_lines(rx, ry, 376.0, 56.0, if sel { 4.0 } else { 2.0 }, border);
+                self.txt(title, rx + 10.0, ry + 23.0, 16.0, INK);
+                self.txt(
+                    &format!("{} steps  |  {}", steps.len(), hint),
+                    rx + 10.0,
+                    ry + 44.0,
+                    13.0,
+                    Color::new(0.28, 0.28, 0.34, 1.0),
+                );
+                if done {
+                    draw_rectangle(rx + 312.0, ry + 6.0, 56.0, 20.0, GREEN);
+                    self.txt("CLEAR", rx + 318.0, ry + 21.0, 13.0, WHITE);
+                }
+            }
+        }
+
+        self.draw_menu_button(430.0, 504.0, 240.0, 42.0, "BACK [ESC]", self.menu_idx == 12, false);
+    }
+
     fn draw_trial_hud(&self) {
         let fid = ALL_FIGHTER_IDS[self.trial_char_idx];
-        let (title, hint, steps) = Self::trial_spec(fid);
+        let (title, hint, steps) = Self::trial_spec(fid, self.trial_variant_idx);
         let cleared = self.trial_clear_timer > 0.0;
-        let cleared_count = self.trial_cleared.iter().filter(|&&c| c).count();
+        let cleared_count: usize = self
+            .trial_cleared
+            .iter()
+            .flat_map(|r| r.iter())
+            .filter(|&&c| c)
+            .count();
 
         let box_y = VIRTUAL_H - 114.0;
         draw_rectangle(24.0, box_y, VIRTUAL_W - 48.0, 104.0, Color::new(0.06, 0.06, 0.09, 0.93));
         draw_rectangle_lines(24.0, box_y, VIRTUAL_W - 48.0, 104.0, 3.0, if cleared { GREEN } else { GOLD });
 
-        let hdr = format!("TRIAL {}/6: {}", self.trial_char_idx + 1, title);
+        let hdr = format!("{}  —  {}", self.player.config.short_name, title);
         self.txt(&hdr, 40.0, box_y + 24.0, 20.0, if cleared { GREEN } else { GOLD });
         let status = if cleared {
             "TRIAL CLEAR!!".to_string()
         } else {
-            format!("CLEARED: {}/6", cleared_count)
+            format!("CLEARED: {}/12", cleared_count)
         };
-        self.txt(&status, VIRTUAL_W - 196.0, box_y + 24.0, 19.0, if cleared { GREEN } else { WHITE });
+        self.txt(&status, VIRTUAL_W - 204.0, box_y + 24.0, 19.0, if cleared { GREEN } else { WHITE });
 
         // Live step-by-step combo checklist pills!
         let n = steps.len().max(1);
         let total_w = VIRTUAL_W - 80.0;
-        let gap = 14.0;
+        let gap = if n >= 8 { 10.0 } else { 14.0 };
         let pill_w = ((total_w - gap * (n - 1) as f32) / n as f32).min(138.0);
         let pill_y = box_y + 36.0;
         let pill_h = 34.0;
+        let font_sz = if n >= 8 { 12.5 } else { 14.5 };
         for (i, st) in steps.iter().enumerate() {
             let px = 40.0 + i as f32 * (pill_w + gap);
             let done = i < self.trial_step_idx || cleared;
@@ -4141,17 +4344,17 @@ impl GameApp {
             draw_rectangle(px, pill_y, pill_w, pill_h, bg);
             draw_rectangle_lines(px, pill_y, pill_w, pill_h, if active { 2.5 } else { 1.5 }, border);
             let lbl = st.short_label();
-            self.txt(lbl, px + 8.0, pill_y + 22.0, 14.5, if done || active { WHITE } else { PAPER });
+            self.txt(lbl, px + 6.0, pill_y + 22.0, font_sz, if done || active { WHITE } else { PAPER });
             if i + 1 < n {
-                self.txt(">", px + pill_w + 3.0, pill_y + 23.0, 15.0, GOLD);
+                self.txt(">", px + pill_w + 2.0, pill_y + 23.0, 14.0, GOLD);
             }
         }
 
         self.txt(
-            &format!("INPUTS: {}   |   [R] Reset   [TAB] Next Boxer   [ESC] Pause", hint),
+            &format!("INPUTS: {}  |  [R] Reset  [TAB] Next  [BACKSPACE] Trial List  [ESC] Pause", hint),
             40.0,
             box_y + 92.0,
-            15.0,
+            14.5,
             Color::new(0.75, 0.90, 1.0, 1.0),
         );
     }
