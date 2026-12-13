@@ -16,7 +16,7 @@ use ai::{Difficulty, RivalAI};
 use audio::AudioEngine;
 use data::{
     fighter_config_by_id, get_move, FighterConfig, FighterId, HitType, MoveHeight, MoveId,
-    ALL_FIGHTER_IDS, FRAME, OPPONENTS, PLAYER_CONFIG, VIRTUAL_H, VIRTUAL_W,
+    StageId, ALL_FIGHTER_IDS, FRAME, OPPONENTS, PLAYER_CONFIG, VIRTUAL_H, VIRTUAL_W,
 };
 use debuglog::{DebugLogger, MatchResultLog};
 use fighter::{
@@ -174,6 +174,7 @@ struct GameApp {
     opponent_id: FighterId,
     select_step: u8, // 0 = pick your boxer, 1 = pick opponent
     tournament_roster: Vec<FighterId>,
+    stage: StageId,
 
     player: Fighter,
     opponent: Fighter,
@@ -241,6 +242,7 @@ impl GameApp {
         let mut audio = AudioEngine::new();
         let input = InputManager::new();
         audio.muted = input.settings.muted;
+        audio.set_bgm_muted(input.settings.bgm_muted);
 
         let opp_cfg = OPPONENTS[0];
         let player = Fighter::new(PLAYER_CONFIG, 380.0, 1.0, true);
@@ -276,6 +278,7 @@ impl GameApp {
             opponent_id: FighterId::Miyata,
             select_step: 0,
             tournament_roster: vec![FighterId::Miyata, FighterId::Mashiba, FighterId::Sendo],
+            stage: StageId::KorakuenHall,
             player,
             opponent,
             ai,
@@ -939,6 +942,13 @@ impl GameApp {
         self.local_2p_mode = false;
         self.tournament_mode = false;
         self.replay_player = None;
+        self.replay_recorder.start(
+            0,
+            self.player.config.id.key_str(),
+            self.opponent.config.name,
+            self.opponent.config.id.key_str(),
+            Difficulty::Normal,
+        );
         self.round = 1;
         self.round_timer = 90.0;
         self.hitstop = 0.0;
@@ -985,6 +995,9 @@ impl GameApp {
                 return;
             }
             let evs = sess.advance_frame(local_bits);
+            let (p1_i, p1_m) = FighterInput::from_net_bits(sess.last_p1_bits, sess.sim.p1.config.id);
+            let (p2_i, _) = FighterInput::from_net_bits(sess.last_p2_bits, sess.sim.p2.config.id);
+            self.replay_recorder.record_frame(Some(p1_i), Some(p2_i), p1_m);
             self.player = sess.sim.p1.clone();
             self.opponent = sess.sim.p2.clone();
             self.round = sess.sim.round;
@@ -1286,6 +1299,7 @@ impl GameApp {
 
     fn update(&mut self, real_dt: f32) {
         self.input.poll_events();
+        self.audio.set_bgm_fighting(self.screen == Screen::Fighting);
 
         if let Some((_, t)) = &mut self.status_toast {
             *t -= real_dt;
@@ -1600,6 +1614,7 @@ impl GameApp {
                             self.tournament_mode = false;
                             self.training_mode = true;
                             self.local_2p_mode = false;
+                            self.stage = StageId::KamogawaGym;
                             self.select_step = 0;
                             self.screen = Screen::Select;
                             self.menu_idx = 0;
@@ -1829,6 +1844,11 @@ impl GameApp {
             }
             Screen::Select => {
                 // 0: Ippo, 1: Miyata, 2: Mashiba, 3: Sendo, 4: Back
+                // [T] or click top-right pill to cycle Stage!
+                if is_key_pressed(KeyCode::T) || (left_click && Self::pt_in(mx, my, 760.0, 82.0, 264.0, 38.0)) {
+                    self.stage = self.stage.next();
+                    self.audio.play_step(false);
+                }
                 let count = 5usize;
                 let step = if nav.nav_x != 0 { nav.nav_x } else { nav.nav_y };
                 if step != 0 {
@@ -2018,8 +2038,15 @@ impl GameApp {
                     if Self::pt_in(mx, my, 168.0, 104.0, 764.0, 34.0) {
                         if self.settings_row != 0 { self.settings_row = 0; self.audio.play_step(false); }
                         if left_click { mouse_confirm = true; }
-                    } else if Self::pt_in(mx, my, 168.0, 144.0, 764.0, 34.0) {
-                        if self.settings_row != 1 { self.settings_row = 1; self.audio.play_step(false); }
+                    } else if Self::pt_in(mx, my, 168.0, 144.0, 376.0, 34.0) {
+                        if self.settings_row != 1 || self.settings_col != 0 {
+                            self.settings_row = 1; self.settings_col = 0; self.audio.play_step(false);
+                        }
+                        if left_click { mouse_confirm = true; }
+                    } else if Self::pt_in(mx, my, 556.0, 144.0, 376.0, 34.0) {
+                        if self.settings_row != 1 || self.settings_col != 1 {
+                            self.settings_row = 1; self.settings_col = 1; self.audio.play_step(false);
+                        }
                         if left_click { mouse_confirm = true; }
                     } else if Self::pt_in(mx, my, 168.0, 514.0, 340.0, 38.0) {
                         if self.settings_row != 11 || self.settings_col != 0 {
@@ -2060,8 +2087,15 @@ impl GameApp {
                             self.input.set_fullscreen_mode(next);
                         }
                         1 => {
-                            self.audio.muted = !self.audio.muted;
-                            self.input.settings.muted = self.audio.muted;
+                            if self.settings_col == 0 {
+                                self.audio.muted = !self.audio.muted;
+                                self.input.settings.muted = self.audio.muted;
+                                self.audio.set_bgm_muted(self.audio.bgm_muted);
+                            } else {
+                                let next = !self.audio.bgm_muted;
+                                self.audio.set_bgm_muted(next);
+                                self.input.settings.bgm_muted = next;
+                            }
                             self.input.save_settings();
                         }
                         2..=10 => {
@@ -2082,6 +2116,13 @@ impl GameApp {
             Screen::Result => {
                 // Keep polling peer while on Result screen for instant Online Rematch!
                 if let Some(sess) = &mut self.net_session {
+                    if !sess.local_rematch
+                        && (is_key_pressed(KeyCode::Tab)
+                            || (left_click && Self::pt_in(mx, my, 360.0, 294.0, 380.0, 38.0)))
+                    {
+                        sess.cycle_local_fighter();
+                        self.audio.play_step(false);
+                    }
                     if sess.poll_network() {
                         self.start_online_match();
                         return;
@@ -2308,52 +2349,82 @@ impl GameApp {
     }
 
     fn draw_arena(&self) {
-        // Dark arena upper
-        draw_rectangle(0.0, 0.0, VIRTUAL_W, 360.0, Color::new(0.07, 0.07, 0.09, 1.0));
+        match self.stage {
+            StageId::KorakuenHall => {
+                // Dark arena upper
+                draw_rectangle(0.0, 0.0, VIRTUAL_W, 360.0, Color::new(0.07, 0.07, 0.09, 1.0));
+                for bx in [210.0, 550.0, 890.0] {
+                    draw_triangle(vec2(bx - 32.0, 0.0), vec2(bx + 32.0, 0.0), vec2(bx + 210.0, 455.0), Color::new(0.96, 0.94, 0.89, 0.08));
+                    draw_triangle(vec2(bx - 32.0, 0.0), vec2(bx + 210.0, 455.0), vec2(bx - 210.0, 455.0), Color::new(0.96, 0.94, 0.89, 0.08));
+                }
+                draw_rectangle(350.0, 114.0, 400.0, 38.0, PAPER);
+                draw_rectangle_lines(350.0, 114.0, 400.0, 38.0, 3.5, INK);
+                self.txt("後楽園ホール  •  KORAKUEN HALL", 372.0, 140.0, 22.0, INK);
 
-        // Spotlight beams
-        for bx in [210.0, 550.0, 890.0] {
-            draw_triangle(
-                vec2(bx - 32.0, 0.0),
-                vec2(bx + 32.0, 0.0),
-                vec2(bx + 210.0, 455.0),
-                Color::new(0.96, 0.94, 0.89, 0.08),
-            );
-            draw_triangle(
-                vec2(bx - 32.0, 0.0),
-                vec2(bx + 210.0, 455.0),
-                vec2(bx - 210.0, 455.0),
-                Color::new(0.96, 0.94, 0.89, 0.08),
-            );
+                // Crowd silhouettes
+                let bob = (self.sim_time * 4.5).sin() * 2.0;
+                let mut cx = 14.0;
+                while cx < VIRTUAL_W {
+                    let h = 20.0 + ((cx as i32 * 29) % 22) as f32;
+                    let y = 342.0 - h + if (cx as i32) % 48 == 0 { bob } else { -bob };
+                    draw_circle(cx, y, 8.5, INK);
+                    draw_rectangle(cx - 11.0, y + 6.0, 22.0, 42.0, INK);
+                    cx += 24.0;
+                }
+                draw_rectangle(0.0, 355.0, VIRTUAL_W, 112.0, PAPER);
+            }
+            StageId::KamogawaGym => {
+                // Warm timber gym interior & sunlit windows
+                draw_rectangle(0.0, 0.0, VIRTUAL_W, 360.0, Color::new(0.22, 0.16, 0.12, 1.0));
+                // Wooden ceiling rafters
+                for rx in [140.0, 340.0, 550.0, 760.0, 960.0] {
+                    draw_rectangle(rx - 10.0, 0.0, 20.0, 355.0, Color::new(0.15, 0.10, 0.07, 1.0));
+                }
+                // Sunlit gym windows
+                for wx in [175.0, 610.0, 810.0] {
+                    draw_rectangle(wx, 105.0, 130.0, 120.0, Color::new(0.95, 0.90, 0.76, 0.85));
+                    draw_rectangle_lines(wx, 105.0, 130.0, 120.0, 4.0, INK);
+                    draw_line(wx + 65.0, 105.0, wx + 65.0, 225.0, 3.0, INK);
+                    draw_line(wx, 165.0, wx + 130.0, 165.0, 3.0, INK);
+                }
+                // Hanging heavy punching bags swaying gently
+                let sway = (self.sim_time * 1.8).sin() * 5.0;
+                for bx in [115.0, 985.0] {
+                    draw_line(bx, 0.0, bx + sway, 170.0, 3.0, INK);
+                    draw_rectangle(bx - 18.0 + sway, 170.0, 36.0, 118.0, Color::new(0.58, 0.14, 0.14, 1.0));
+                    draw_rectangle_lines(bx - 18.0 + sway, 170.0, 36.0, 118.0, 3.0, INK);
+                }
+                // Kamogawa Gym calligraphy sign
+                draw_rectangle(335.0, 114.0, 430.0, 38.0, Color::new(0.94, 0.88, 0.72, 1.0));
+                draw_rectangle_lines(335.0, 114.0, 430.0, 38.0, 3.5, INK);
+                self.txt("鴨川ボクシングジム  •  KAMOGAWA GYM", 350.0, 140.0, 21.0, INK);
+                draw_rectangle(0.0, 355.0, VIRTUAL_W, 112.0, Color::new(0.91, 0.85, 0.74, 1.0));
+            }
+            StageId::OsakaArena => {
+                // Fiery Osaka Prefectural Gym (Naniwa Tiger home turf!)
+                draw_rectangle(0.0, 0.0, VIRTUAL_W, 360.0, Color::new(0.11, 0.05, 0.06, 1.0));
+                for bx in [190.0, 550.0, 910.0] {
+                    draw_triangle(vec2(bx - 36.0, 0.0), vec2(bx + 36.0, 0.0), vec2(bx + 220.0, 455.0), Color::new(0.98, 0.65, 0.12, 0.11));
+                    draw_triangle(vec2(bx - 36.0, 0.0), vec2(bx + 220.0, 455.0), vec2(bx - 220.0, 455.0), Color::new(0.98, 0.65, 0.12, 0.11));
+                }
+                draw_rectangle(335.0, 114.0, 430.0, 38.0, Color::new(0.12, 0.10, 0.10, 1.0));
+                draw_rectangle_lines(335.0, 114.0, 430.0, 38.0, 3.5, GOLD);
+                self.txt("大阪府立体育会館  •  OSAKA ARENA", 360.0, 140.0, 22.0, GOLD);
+
+                // Roaring Osaka crowd
+                let bob = (self.sim_time * 6.0).sin() * 2.5;
+                let mut cx = 14.0;
+                while cx < VIRTUAL_W {
+                    let h = 22.0 + ((cx as i32 * 31) % 24) as f32;
+                    let y = 342.0 - h + if (cx as i32) % 48 == 0 { bob } else { -bob };
+                    draw_circle(cx, y, 8.5, Color::new(0.16, 0.07, 0.08, 1.0));
+                    draw_rectangle(cx - 11.0, y + 6.0, 22.0, 42.0, Color::new(0.16, 0.07, 0.08, 1.0));
+                    cx += 24.0;
+                }
+                draw_rectangle(0.0, 355.0, VIRTUAL_W, 112.0, Color::new(0.97, 0.92, 0.82, 1.0));
+            }
         }
 
-        // Korakuen Hall banner (with authentic Japanese kanji!)
-        draw_rectangle(350.0, 114.0, 400.0, 38.0, PAPER);
-        draw_rectangle_lines(350.0, 114.0, 400.0, 38.0, 3.5, INK);
-        if let Some(font) = &self.jp_font {
-            draw_text_ex(
-                "後楽園ホール  •  KORAKUEN HALL",
-                372.0,
-                140.0,
-                TextParams { font: Some(font), font_size: 20, color: INK, ..Default::default() },
-            );
-        } else {
-            self.txt("KORAKUEN HALL  *  TOKYO", 412.0, 139.0, 24.0, INK);
-        }
-
-        // Crowd silhouettes
-        let bob = (self.sim_time * 4.5).sin() * 2.0;
-        let mut cx = 14.0;
-        while cx < VIRTUAL_W {
-            let h = 20.0 + ((cx as i32 * 29) % 22) as f32;
-            let y = 342.0 - h + if (cx as i32) % 48 == 0 { bob } else { -bob };
-            draw_circle(cx, y, 8.5, INK);
-            draw_rectangle(cx - 11.0, y + 6.0, 22.0, 42.0, INK);
-            cx += 24.0;
-        }
-
-        // Mid-arena manga paper backdrop
-        draw_rectangle(0.0, 355.0, VIRTUAL_W, 112.0, PAPER);
         let mut gy = 364.0;
         while gy < 462.0 {
             draw_line(0.0, gy, VIRTUAL_W, gy, 1.2, Color::new(0.06, 0.06, 0.08, 0.14));
@@ -2361,16 +2432,23 @@ impl GameApp {
         }
 
         // Ring mat & apron
-        draw_rectangle(0.0, 464.0, VIRTUAL_W, 76.0, PAPER);
+        let mat_col = match self.stage {
+            StageId::KamogawaGym => Color::new(0.92, 0.88, 0.78, 1.0),
+            StageId::OsakaArena => Color::new(0.97, 0.93, 0.85, 1.0),
+            StageId::KorakuenHall => PAPER,
+        };
+        draw_rectangle(0.0, 464.0, VIRTUAL_W, 76.0, mat_col);
         draw_ellipse_lines(VIRTUAL_W * 0.5, 502.0, 130.0, 17.0, 0.0, 2.5, Color::new(0.06, 0.06, 0.08, 0.22));
         draw_line(0.0, 464.0, VIRTUAL_W, 464.0, 4.0, INK);
         draw_rectangle(0.0, 538.0, VIRTUAL_W, VIRTUAL_H - 538.0, INK);
-        draw_rectangle(0.0, 538.0, VIRTUAL_W, 6.0, Color::new(0.90, 0.86, 0.78, 1.0));
+        draw_rectangle(0.0, 538.0, VIRTUAL_W, 6.0, if self.stage == StageId::OsakaArena { GOLD } else { Color::new(0.90, 0.86, 0.78, 1.0) });
 
         // Corner posts
-        draw_rectangle(55.0, 270.0, 26.0, 198.0, CRIMSON);
+        let left_post = if self.stage == StageId::OsakaArena { GOLD } else { CRIMSON };
+        let right_post = if self.stage == StageId::KamogawaGym { Color::new(0.35, 0.24, 0.16, 1.0) } else { Color::new(0.12, 0.22, 0.48, 1.0) };
+        draw_rectangle(55.0, 270.0, 26.0, 198.0, left_post);
         draw_rectangle_lines(55.0, 270.0, 26.0, 198.0, 4.0, INK);
-        draw_rectangle(VIRTUAL_W - 81.0, 270.0, 26.0, 198.0, Color::new(0.12, 0.22, 0.48, 1.0));
+        draw_rectangle(VIRTUAL_W - 81.0, 270.0, 26.0, 198.0, right_post);
         draw_rectangle_lines(VIRTUAL_W - 81.0, 270.0, 26.0, 198.0, 4.0, INK);
 
         // 3 Ring ropes
@@ -3280,7 +3358,17 @@ impl GameApp {
     }
 
     fn draw_select_cards_with_header(&self, header: &str) {
-        self.txt(header, 240.0, 114.0, 32.0, INK);
+        self.txt(header, 76.0, 112.0, 30.0, INK);
+        // Clickable / [T] Stage Selector pill!
+        self.draw_menu_button(
+            760.0,
+            82.0,
+            264.0,
+            38.0,
+            &format!("[T] {}", self.stage.label()),
+            false,
+            true,
+        );
 
         for (i, &fid) in ALL_FIGHTER_IDS.iter().enumerate() {
             let cfg = fighter_config_by_id(fid, self.select_step == 0);
@@ -3406,9 +3494,11 @@ impl GameApp {
         let disp = if self.input.settings.fullscreen { "FULLSCREEN (F11)" } else { "WINDOWED (F11)" };
         self.draw_menu_button(168.0, 104.0, 764.0, 34.0, &format!("DISPLAY MODE:   {disp}"), self.settings_row == 0, false);
 
-        // Row 1: Audio SFX
+        // Row 1: Audio SFX | BGM Music
         let sfx = if self.audio.muted { "OFF" } else { "ON" };
-        self.draw_menu_button(168.0, 144.0, 764.0, 34.0, &format!("SOUND EFFECTS:  {sfx}"), self.settings_row == 1, false);
+        let bgm = if self.audio.bgm_muted { "OFF" } else { "ON" };
+        self.draw_menu_button(168.0, 144.0, 376.0, 34.0, &format!("SFX: {sfx}"), self.settings_row == 1 && self.settings_col == 0, false);
+        self.draw_menu_button(556.0, 144.0, 376.0, 34.0, &format!("BGM MUSIC: {bgm}"), self.settings_row == 1 && self.settings_col == 1, false);
 
         // Rows 2..=10: Key & Controller Bindings
         self.txt("ACTION", 176.0, 200.0, 17.0, CRIMSON);
@@ -3481,10 +3571,22 @@ impl GameApp {
         );
 
         if let Some(sess) = &self.net_session {
+            if !sess.local_rematch {
+                let next_name = fighter_config_by_id(sess.local_id, true).short_name;
+                self.draw_menu_button(
+                    360.0,
+                    294.0,
+                    380.0,
+                    38.0,
+                    &format!("[TAB] NEXT BOXER: {next_name}"),
+                    false,
+                    false,
+                );
+            }
             if sess.local_rematch && !sess.remote_rematch {
                 self.txt("WAITING FOR OPPONENT TO ACCEPT REMATCH...", 310.0, 316.0, 22.0, CRIMSON);
             } else if sess.remote_rematch && !sess.local_rematch {
-                self.txt("OPPONENT WANTS A REMATCH! CLICK REMATCH!", 310.0, 316.0, 22.0, DARKGREEN);
+                self.txt("OPPONENT WANTS A REMATCH!", 390.0, 286.0, 20.0, DARKGREEN);
             }
         }
 

@@ -122,6 +122,8 @@ pub const ALL_ACTIONS: [(ActionId, &str); 9] = [
 pub struct SavedSettings {
     pub fullscreen: bool,
     pub muted: bool,
+    #[serde(default)]
+    pub bgm_muted: bool,
     pub keys: [String; 9],
     pub pad: [String; 9],
 }
@@ -131,6 +133,7 @@ impl Default for SavedSettings {
         Self {
             fullscreen: false,
             muted: false,
+            bgm_muted: false,
             keys: [
                 "A".into(),
                 "D".into(),

@@ -65,6 +65,8 @@ pub struct RollbackSession {
     pub desync_detected: bool,
     pub local_rematch: bool,
     pub remote_rematch: bool,
+    pub last_p1_bits: u16,
+    pub last_p2_bits: u16,
 }
 
 impl RollbackSession {
@@ -132,6 +134,8 @@ impl RollbackSession {
             desync_detected: false,
             local_rematch: false,
             remote_rematch: false,
+            last_p1_bits: 0,
+            last_p2_bits: 0,
         }
     }
 
@@ -194,10 +198,19 @@ impl RollbackSession {
         let _ = self.socket.send_to(&pkt, peer);
     }
 
+    pub fn cycle_local_fighter(&mut self) {
+        self.local_id = match self.local_id {
+            FighterId::Ippo => FighterId::Miyata,
+            FighterId::Miyata => FighterId::Mashiba,
+            FighterId::Mashiba => FighterId::Sendo,
+            FighterId::Sendo => FighterId::Ippo,
+        };
+    }
+
     pub fn request_rematch(&mut self) {
         self.local_rematch = true;
         if let Some(peer) = self.peer {
-            let _ = self.socket.send_to(&[TAG_REMATCH, 1], peer);
+            let _ = self.socket.send_to(&[TAG_REMATCH, fid_to_u8(self.local_id)], peer);
         }
     }
 
@@ -214,7 +227,7 @@ impl RollbackSession {
         // Keep retrying rematch signal until both peers agree
         if self.connected && self.local_rematch && !self.remote_rematch && now.saturating_sub(self.last_handshake_ms) >= 250 {
             if let Some(peer) = self.peer {
-                let _ = self.socket.send_to(&[TAG_REMATCH, 1], peer);
+                let _ = self.socket.send_to(&[TAG_REMATCH, fid_to_u8(self.local_id)], peer);
             }
             self.last_handshake_ms = now;
         }
@@ -259,11 +272,12 @@ impl RollbackSession {
                     let sent = u32::from_be_bytes([buf[1], buf[2], buf[3], buf[4]]);
                     self.ping_ms = now.saturating_sub(sent);
                 }
-                TAG_REMATCH if self.connected => {
+                TAG_REMATCH if len >= 2 && self.connected => {
+                    self.remote_id = u8_to_fid(buf[1]);
                     self.remote_rematch = true;
                     if self.local_rematch {
                         if let Some(peer) = self.peer {
-                            let _ = self.socket.send_to(&[TAG_REMATCH, 1], peer);
+                            let _ = self.socket.send_to(&[TAG_REMATCH, fid_to_u8(self.local_id)], peer);
                         }
                     }
                 }
@@ -400,6 +414,8 @@ impl RollbackSession {
 
         // 5. Step live frame forward and return fresh events for audio/FX!
         let (p1_b, p2_b) = self.inputs_for_frame(f);
+        self.last_p1_bits = p1_b;
+        self.last_p2_bits = p2_b;
         let events = self.sim.step(p1_b, p2_b);
         if f % 30 == 0 && self.remote_inputs.contains_key(&f) {
             self.local_checksums.insert(f, self.sim.checksum());

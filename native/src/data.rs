@@ -10,6 +10,31 @@ pub const RING_RIGHT: f32 = 985.0;
 pub const RING_FLOOR_Y: f32 = 505.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StageId {
+    KorakuenHall,
+    KamogawaGym,
+    OsakaArena,
+}
+
+impl StageId {
+    pub fn next(self) -> Self {
+        match self {
+            StageId::KorakuenHall => StageId::KamogawaGym,
+            StageId::KamogawaGym => StageId::OsakaArena,
+            StageId::OsakaArena => StageId::KorakuenHall,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StageId::KorakuenHall => "KORAKUEN HALL",
+            StageId::KamogawaGym => "KAMOGAWA GYM",
+            StageId::OsakaArena => "OSAKA ARENA",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MoveId {
     Jab,
     BodyJab,

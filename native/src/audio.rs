@@ -1,12 +1,15 @@
 use rodio::buffer::SamplesBuffer;
-use rodio::{OutputStream, OutputStreamHandle, Sink};
+use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
 
 const SAMPLE_RATE: u32 = 44100;
 
 pub struct AudioEngine {
     _stream: Option<OutputStream>,
     handle: Option<OutputStreamHandle>,
+    bgm_sink: Option<Sink>,
     pub muted: bool,
+    pub bgm_muted: bool,
+    bgm_fighting: bool,
     rng_state: u32,
 }
 
@@ -16,12 +19,125 @@ impl AudioEngine {
             Ok((s, h)) => (Some(s), Some(h)),
             Err(_) => (None, None),
         };
+        let bgm_sink = handle.as_ref().and_then(|h| {
+            let sink = Sink::try_new(h).ok()?;
+            let track = Self::synth_boxing_bgm();
+            sink.append(SamplesBuffer::new(1, SAMPLE_RATE, track).repeat_infinite());
+            sink.set_volume(0.18);
+            Some(sink)
+        });
         Self {
             _stream: stream,
             handle,
+            bgm_sink,
             muted: false,
+            bgm_muted: false,
+            bgm_fighting: false,
             rng_state: 0x1234_5678,
         }
+    }
+
+    pub fn set_bgm_muted(&mut self, muted: bool) {
+        self.bgm_muted = muted;
+        self.refresh_bgm_volume();
+    }
+
+    pub fn set_bgm_fighting(&mut self, fighting: bool) {
+        if self.bgm_fighting != fighting {
+            self.bgm_fighting = fighting;
+            self.refresh_bgm_volume();
+        }
+    }
+
+    fn refresh_bgm_volume(&self) {
+        if let Some(sink) = &self.bgm_sink {
+            if self.bgm_muted || self.muted {
+                sink.set_volume(0.0);
+            } else if self.bgm_fighting {
+                sink.set_volume(0.36);
+            } else {
+                sink.set_volume(0.16);
+            }
+        }
+    }
+
+    /// Synthesizes an energetic 8-bar 150 BPM anime boxing rock/brass BGM loop!
+    fn synth_boxing_bgm() -> Vec<f32> {
+        let bpm = 150.0f32;
+        let step_dur = 60.0 / bpm / 4.0; // 16th note = 0.10s
+        let total_steps = 64usize;       // 4 bars x 16 steps = 6.4s loop
+        let total_samples = (total_steps as f32 * step_dur * SAMPLE_RATE as f32) as usize;
+        let mut out = vec![0.0f32; total_samples];
+
+        // D-minor driving boxing riff (MIDI notes)
+        let bass_prog: [f32; 4] = [73.42, 65.41, 58.27, 65.41]; // D2, C2, Bb1, C2
+        let lead_notes: [Option<f32>; 64] = [
+            Some(293.66), None, Some(349.23), None, Some(440.00), None, Some(392.00), Some(349.23),
+            Some(440.00), None, None, Some(523.25), Some(587.33), None, Some(523.25), None,
+            Some(440.00), None, Some(392.00), None, Some(349.23), None, Some(329.63), Some(349.23),
+            Some(392.00), None, None, Some(349.23), Some(329.63), None, Some(293.66), None,
+            Some(233.08), None, Some(293.66), None, Some(349.23), None, Some(440.00), Some(392.00),
+            Some(466.16), None, None, Some(440.00), Some(392.00), None, Some(349.23), None,
+            Some(392.00), None, Some(440.00), None, Some(523.25), None, Some(587.33), Some(523.25),
+            Some(659.25), None, Some(587.33), None, Some(523.25), None, Some(440.00), None,
+        ];
+
+        let mut rng: u32 = 0xCAFE_BABE;
+        let mut bass_ph = 0.0f32;
+        let mut lead_ph = 0.0f32;
+        let mut kick_ph = 0.0f32;
+
+        for (i, sample) in out.iter_mut().enumerate() {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            let step_f = t / step_dur;
+            let step = (step_f as usize) % total_steps;
+            let local_t = step_f.fract() * step_dur;
+            let bar = step / 16;
+            let beat_step = step % 16;
+
+            // Driving eighth-note rock bass
+            let bf = bass_prog[bar] * if beat_step % 4 == 2 { 2.0 } else { 1.0 };
+            bass_ph += 2.0 * std::f32::consts::PI * bf / SAMPLE_RATE as f32;
+            let bass_env = (1.0 - (local_t / step_dur)).powf(0.7);
+            let bass = (bass_ph.sin() * 0.7 + (bass_ph * 2.0).sin() * 0.3) * 0.22 * bass_env;
+
+            // Punchy kick on 0, 6, 8, 14
+            let mut kick = 0.0;
+            if matches!(beat_step, 0 | 6 | 8 | 14) {
+                let kenv = (1.0 - (local_t / 0.09).min(1.0)).powf(2.4);
+                let kf = 120.0 * (0.35_f32).powf((local_t / 0.09).min(1.0));
+                kick_ph += 2.0 * std::f32::consts::PI * kf / SAMPLE_RATE as f32;
+                kick = kick_ph.sin() * 0.28 * kenv;
+            } else {
+                kick_ph = 0.0;
+            }
+
+            // Crisp snare on 4, 12 + hi-hat on even steps
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            let noise = (rng as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            let snare = if matches!(beat_step, 4 | 12) {
+                noise * 0.16 * (1.0 - (local_t / 0.08).min(1.0)).powf(2.2)
+            } else if beat_step % 2 == 0 {
+                noise * 0.04 * (1.0 - (local_t / 0.03).min(1.0)).powf(2.0)
+            } else {
+                0.0
+            };
+
+            // Anime brass/synth lead melody
+            let lead = if let Some(lf) = lead_notes[step] {
+                lead_ph += 2.0 * std::f32::consts::PI * lf / SAMPLE_RATE as f32;
+                let lenv = (local_t * 40.0).min(1.0) * (1.0 - (local_t / (step_dur * 1.4)).min(1.0)).powf(0.8);
+                let saw = (lead_ph.sin() + 0.45 * (lead_ph * 2.0).sin() + 0.25 * (lead_ph * 3.0).sin()) * 0.55;
+                saw * 0.16 * lenv
+            } else {
+                0.0
+            };
+
+            *sample = (bass + kick + snare + lead).clamp(-0.75, 0.75);
+        }
+        out
     }
 
     fn next_noise(&mut self) -> f32 {
