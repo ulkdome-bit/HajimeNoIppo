@@ -263,6 +263,7 @@ pub struct Fighter {
     pub guard_just_cd: f32,
     pub reverse_cancel_used: bool,
     pub last_hit_rope_bounced: bool,
+    pub rope_bounced_this_combo: bool,
 
     pub frame_history: Vec<FrameTickTag>,
     pub stats: MatchStats,
@@ -320,6 +321,7 @@ impl Fighter {
             guard_just_cd: 0.0,
             reverse_cancel_used: false,
             last_hit_rope_bounced: false,
+            rope_bounced_this_combo: false,
             frame_history: Vec::with_capacity(64),
             stats: MatchStats::default(),
         }
@@ -390,6 +392,7 @@ impl Fighter {
         self.guard_just_cd = 0.0;
         self.reverse_cancel_used = false;
         self.last_hit_rope_bounced = false;
+        self.rope_bounced_this_combo = false;
         self.weave_slipped = false;
         self.current_move = None;
         self.move_phase = MovePhase::None;
@@ -767,6 +770,7 @@ pub fn step_fighter(
                 f.state = FighterState::Idle;
                 f.combo_taken = 0;
                 f.guard_crushed = false;
+                f.rope_bounced_this_combo = false;
                 f.vx = 0.0;
             }
             return;
@@ -1359,14 +1363,14 @@ fn try_apply_hit(
         let at_left = defender.x <= RING_LEFT + 28.0 && attacker.facing < 0.0;
         let at_right = defender.x >= RING_RIGHT - 28.0 && attacker.facing > 0.0;
         if (at_left || at_right)
-            && mv.hit_type != HitType::Light
-            && !move_id.is_barrage()
-            && defender.combo_taken <= 4
+            && move_id == attacker.config.id.heavy_move()
+            && !defender.rope_bounced_this_combo
         {
-            // Iconic Hajime no Ippo Rope Bounce! Slams into ropes and rebounds for corner follow-up!
-            defender.vx = -attacker.facing * 185.0;
-            attacker.vx = -attacker.facing * 40.0;
+            // Iconic Hajime no Ippo Rope Bounce (once per combo, Heavy-only, gentle rebound for smooth follow-up!)
+            defender.vx = -attacker.facing * 85.0;
+            attacker.vx = 0.0;
             rope_bounced = true;
+            defender.rope_bounced_this_combo = true;
             attacker.last_hit_rope_bounced = true;
             events.push(CombatEvent::RopeBounce {
                 x: defender.x,
