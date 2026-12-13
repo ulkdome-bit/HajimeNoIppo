@@ -82,7 +82,10 @@ impl TrialStep {
         match self {
             TrialStep::SpiritStep => "SPIRIT STEP",
             TrialStep::Move(MoveId::Jab) => "JAB",
+            TrialStep::Move(MoveId::BodyJab) => "BODY JAB",
+            TrialStep::Move(MoveId::Clinch) => "CLINCH",
             TrialStep::Move(MoveId::FlickerJab) => "FLICKER",
+            TrialStep::Move(MoveId::LowFlicker) => "LOW FLICK",
             TrialStep::Move(MoveId::Liver) => "LIVER",
             TrialStep::Move(MoveId::BodyCounter) => "BODY CTR",
             TrialStep::Move(MoveId::WhipUpper) => "WHIP UP",
@@ -579,88 +582,81 @@ impl GameApp {
     }
 
     fn trial_spec(fid: FighterId) -> (&'static str, &'static str, &'static [TrialStep]) {
-        const IPPO_STEPS: [TrialStep; 7] = [
-            TrialStep::Move(MoveId::Jab),
+        const IPPO_STEPS: [TrialStep; 6] = [
             TrialStep::Move(MoveId::Liver),
+            TrialStep::Move(MoveId::Gazelle),
             TrialStep::SpiritStep,
-            TrialStep::Move(MoveId::Jab),
             TrialStep::Move(MoveId::Liver),
             TrialStep::Move(MoveId::Gazelle),
             TrialStep::Move(MoveId::Dempsey),
         ];
-        const MIYATA_STEPS: [TrialStep; 7] = [
+        const MIYATA_STEPS: [TrialStep; 6] = [
             TrialStep::Move(MoveId::Jab),
-            TrialStep::Move(MoveId::BodyCounter),
+            TrialStep::Move(MoveId::JoltCounter),
             TrialStep::SpiritStep,
-            TrialStep::Move(MoveId::Jab),
             TrialStep::Move(MoveId::BodyCounter),
             TrialStep::Move(MoveId::JoltCounter),
             TrialStep::Move(MoveId::RedLightning),
         ];
-        const MASHIBA_STEPS: [TrialStep; 6] = [
+        const MASHIBA_STEPS: [TrialStep; 5] = [
             TrialStep::Move(MoveId::FlickerJab),
+            TrialStep::Move(MoveId::LowFlicker),
             TrialStep::Move(MoveId::FlickerJab),
-            TrialStep::Move(MoveId::FlickerJab),
-            TrialStep::Move(MoveId::WhipUpper),
             TrialStep::Move(MoveId::ChoppingRight),
             TrialStep::Move(MoveId::ReaperBarrage),
         ];
-        const SENDO_STEPS: [TrialStep; 7] = [
-            TrialStep::Move(MoveId::Jab),
+        const SENDO_STEPS: [TrialStep; 5] = [
             TrialStep::Move(MoveId::TigerBody),
-            TrialStep::SpiritStep,
-            TrialStep::Move(MoveId::Jab),
+            TrialStep::Move(MoveId::Smash),
             TrialStep::Move(MoveId::TigerBody),
             TrialStep::Move(MoveId::Smash),
             TrialStep::Move(MoveId::TigerSmash),
         ];
-        const VOLG_STEPS: [TrialStep; 7] = [
-            TrialStep::Move(MoveId::Jab),
-            TrialStep::Move(MoveId::WolfUpper),
-            TrialStep::SpiritStep,
-            TrialStep::Move(MoveId::Jab),
+        const VOLG_STEPS: [TrialStep; 6] = [
+            TrialStep::Move(MoveId::BodyJab),
             TrialStep::Move(MoveId::WolfUpper),
             TrialStep::Move(MoveId::WhiteFang),
+            TrialStep::Move(MoveId::BodyJab),
+            TrialStep::Move(MoveId::WolfUpper),
             TrialStep::Move(MoveId::HienFang),
         ];
-        const TAKAMURA_STEPS: [TrialStep; 7] = [
-            TrialStep::Move(MoveId::Jab),
+        const TAKAMURA_STEPS: [TrialStep; 6] = [
+            TrialStep::Move(MoveId::Clinch),
             TrialStep::Move(MoveId::HawkBody),
+            TrialStep::Move(MoveId::ChampCross),
             TrialStep::SpiritStep,
-            TrialStep::Move(MoveId::Jab),
-            TrialStep::Move(MoveId::HawkBody),
             TrialStep::Move(MoveId::ChampCross),
             TrialStep::Move(MoveId::BeetleUpper),
         ];
         match fid {
             FighterId::Ippo => (
-                "IPPO OPTIMAL — PEEK-A-BOO SPIRIT CASHOUT",
-                "[J] -> [K] -> [SPACE] -> [J] -> [K] -> [L] -> [I]",
+                "IPPO — BODY <-> OVERHEAD MOMENTUM BLENDER",
+                "[K] -> [L] -> [SPACE] -> [K] -> [L] -> [I]",
                 &IPPO_STEPS,
             ),
             FighterId::Miyata => (
-                "MIYATA OPTIMAL — LIGHTNING SPIRIT CASHOUT",
-                "[J] -> [K] -> [SPACE] -> [J] -> [K] -> [L] -> [I]",
+                "MIYATA — SPEED-SKIP JOLT COUNTER",
+                "[J] -> [L] -> [SPACE] -> [K] -> [L] -> [I]",
                 &MIYATA_STEPS,
             ),
             FighterId::Mashiba => (
-                "MASHIBA OPTIMAL — 3x REAPER FLICKER TO SUPER",
-                "[J] -> [J] -> [J] -> [K] -> [L] -> [I]",
+                "MASHIBA — HIGH/LOW/HIGH REAPER WHIP",
+                "[J] -> [S+J] -> [J] -> [L] -> [I]",
                 &MASHIBA_STEPS,
             ),
             FighterId::Sendo => (
-                "SENDO OPTIMAL — NANIWA TIGER SPIRIT CASHOUT",
-                "[J] -> [K] -> [SPACE] -> [J] -> [K] -> [L] -> [I]",
+                "SENDO — CORNER ROPE-BOUNCE DOUBLE SMASH",
+                "[K] -> [L] (Rope Bounce!) -> [K] -> [L] -> [I]",
                 &SENDO_STEPS,
             ),
             FighterId::Volg => (
-                "VOLG OPTIMAL — WHITE FANG SPIRIT CASHOUT",
-                "[J] -> [K] -> [SPACE] -> [J] -> [K] -> [L] -> [I]",
+                "VOLG — TECHNICAL REVERSE-BEAT WHITE FANG",
+                "[S+J] -> [K] -> [L] -> [S+J] -> [K] -> [I]",
                 &VOLG_STEPS,
             ),
             FighterId::Takamura => (
-                "TAKAMURA OPTIMAL — WORLD CHAMP SPIRIT CASHOUT",
-                "[J] -> [K] -> [SPACE] -> [J] -> [K] -> [L] -> [I]",
+                "TAKAMURA — CLINCH-PEEL HEAVYWEIGHT NUKE",
+                "[G / LB] -> [K] -> [L] -> [SPACE] -> [L] -> [I]",
                 &TAKAMURA_STEPS,
             ),
         }
@@ -695,9 +691,15 @@ impl GameApp {
         self.opponent_id = opp_id;
         self.start_bout();
 
-        // Position near the right side of the ring so pushback never causes false whiffs!
-        self.player.reset_for_round(740.0, 1.0);
-        self.opponent.reset_for_round(845.0, -1.0);
+        // Position each boxer ideally for their signature route (corner for Sendo Rope Bounce, clinch range for Takamura!)
+        let (px, ox) = match fid {
+            FighterId::Sendo => (835.0, 950.0),
+            FighterId::Takamura => (845.0, 920.0),
+            FighterId::Mashiba => (740.0, 880.0),
+            _ => (770.0, 875.0),
+        };
+        self.player.reset_for_round(px, 1.0);
+        self.opponent.reset_for_round(ox, -1.0);
         self.player.hp = self.player.max_hp;
         self.player.hp_trail = self.player.max_hp;
         self.player.spirit = 100.0;

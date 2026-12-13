@@ -261,6 +261,8 @@ pub struct Fighter {
     pub armor_hits_left: u8,
     pub guard_just_timer: f32,
     pub guard_just_cd: f32,
+    pub reverse_cancel_used: bool,
+    pub last_hit_rope_bounced: bool,
 
     pub frame_history: Vec<FrameTickTag>,
     pub stats: MatchStats,
@@ -316,6 +318,8 @@ impl Fighter {
             armor_hits_left: 0,
             guard_just_timer: 0.0,
             guard_just_cd: 0.0,
+            reverse_cancel_used: false,
+            last_hit_rope_bounced: false,
             frame_history: Vec::with_capacity(64),
             stats: MatchStats::default(),
         }
@@ -384,6 +388,8 @@ impl Fighter {
         self.armor_hits_left = 0;
         self.guard_just_timer = 0.0;
         self.guard_just_cd = 0.0;
+        self.reverse_cancel_used = false;
+        self.last_hit_rope_bounced = false;
         self.weave_slipped = false;
         self.current_move = None;
         self.move_phase = MovePhase::None;
@@ -422,13 +428,35 @@ impl Fighter {
         {
             return false;
         }
+        // Asymmetric character cancel guardrails (prevents infinites & keeps each boxer unique!):
+        if cur == MoveId::Clinch && next == MoveId::HawkBody && self.config.id != FighterId::Takamura {
+            return false;
+        }
+        if cur == MoveId::Smash && next == MoveId::TigerBody && (!self.last_hit_rope_bounced || self.reverse_cancel_used) {
+            return false;
+        }
+        if matches!(
+            (cur, next),
+            (MoveId::Gazelle, MoveId::Liver)
+                | (MoveId::JoltCounter, MoveId::BodyCounter)
+                | (MoveId::WhiteFang, MoveId::BodyJab)
+        ) && self.reverse_cancel_used
+        {
+            return false;
+        }
         if self.connect_result == ConnectResult::Block {
             // Never allow canceling into Supers on block (prevents inescapable traps)
             if next.is_super() || !mv.cancel_on_block {
                 return false;
             }
-            // Mashiba's FlickerJab only cancels into FlickerJab/LowFlicker on block (heavies are hit-confirm only)
-            if cur == MoveId::FlickerJab && !matches!(next, MoveId::FlickerJab | MoveId::LowFlicker) {
+            // Mashiba's Flickers only cancel into Flickers on block (heavies are hit-confirm only)
+            if matches!(cur, MoveId::FlickerJab | MoveId::LowFlicker)
+                && !matches!(next, MoveId::FlickerJab | MoveId::LowFlicker)
+            {
+                return false;
+            }
+            // Volg's WhiteFang only reverse-beats into BodyJab on block
+            if cur == MoveId::WhiteFang && next != MoveId::BodyJab {
                 return false;
             }
         }
@@ -585,6 +613,7 @@ impl Fighter {
         self.move_timer = startup_s;
         self.move_hit_applied = false;
         self.connect_result = ConnectResult::None;
+        self.last_hit_rope_bounced = false;
         self.dempsey_hit_timer = 0.0;
         if !move_id.is_barrage() {
             self.stats.thrown += 1;
@@ -826,7 +855,17 @@ pub fn step_fighter(
                 if let Some(next_atk) = inp.attack {
                     if f.can_cancel_into(next_atk) {
                         let from = f.current_move.unwrap();
+                        let is_rev = matches!(
+                            (from, next_atk),
+                            (MoveId::Gazelle, MoveId::Liver)
+                                | (MoveId::JoltCounter, MoveId::BodyCounter)
+                                | (MoveId::Smash, MoveId::TigerBody)
+                                | (MoveId::WhiteFang, MoveId::BodyJab)
+                        );
                         if f.start_move(next_atk, true, events) {
+                            if is_rev {
+                                f.reverse_cancel_used = true;
+                            }
                             f.cancel_flash_timer = 0.14;
                             consumed.0 = true;
                             events.push(CombatEvent::Cancel { fighter: f.config.short_name, from, to: next_atk });
@@ -932,6 +971,7 @@ pub fn step_fighter(
                         f.connect_result = ConnectResult::None;
                         f.flicker_chain = 0;
                         f.armor_hits_left = 0;
+                        f.reverse_cancel_used = false;
                         f.vx = 0.0;
                     }
                 }
@@ -1327,13 +1367,14 @@ fn try_apply_hit(
             defender.vx = -attacker.facing * 185.0;
             attacker.vx = -attacker.facing * 40.0;
             rope_bounced = true;
+            attacker.last_hit_rope_bounced = true;
             events.push(CombatEvent::RopeBounce {
                 x: defender.x,
                 y: defender.y - 140.0,
             });
         } else {
             let clinch_mult = if attacker.config.id == FighterId::Takamura && move_id == MoveId::Clinch {
-                5.6
+                3.2
             } else if heavy_stagger {
                 // Keep staggered opponent close for cash-out OR reset mixup!
                 2.4
