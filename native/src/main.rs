@@ -3713,13 +3713,14 @@ impl GameApp {
         if f.state == FighterState::Down {
             return;
         }
+        const HURT_HALF_W: f32 = 34.0;
         let ext = hurtbox_extension(f);
-        let h_y = f.y - 195.0;
-        let h_h = 195.0;
+        let h_h = 195.0 * f.config.height_scale;
+        let h_y = f.y - h_h;
         let (hx0, hx1) = if f.facing > 0.0 {
-            (f.x - 16.0, f.x + 16.0 + ext)
+            (f.x - HURT_HALF_W, f.x + HURT_HALF_W + ext)
         } else {
-            (f.x - 16.0 - ext, f.x + 16.0)
+            (f.x - HURT_HALF_W - ext, f.x + HURT_HALF_W)
         };
         let hurt_col = if f.is_invulnerable() {
             Color::new(0.2, 0.75, 1.0, 0.22)
@@ -3732,10 +3733,13 @@ impl GameApp {
         if f.state == FighterState::Attack && f.move_phase == MovePhase::Active {
             if let Some(mid) = f.current_move {
                 let mv = get_move(mid);
+                // Visually exact: attacker.x + (mv.range - HURT_HALF_W) >= defender.x - HURT_HALF_W - ext
+                // <=> (defender.x - attacker.x) <= mv.range + ext (exact try_apply_hit condition!)
+                let reach = (mv.range - HURT_HALF_W).max(24.0);
                 let (ax0, ax1) = if f.facing > 0.0 {
-                    (f.x, f.x + mv.range)
+                    (f.x + 10.0, f.x + reach)
                 } else {
-                    (f.x - mv.range, f.x)
+                    (f.x - reach, f.x - 10.0)
                 };
                 let ay = if mv.is_body { f.y - 130.0 } else { f.y - 175.0 };
                 let ah = 46.0;
