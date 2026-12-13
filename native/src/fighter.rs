@@ -1241,30 +1241,34 @@ fn try_apply_hit(
         return true;
     }
 
-    // Invulnerable weave slip!
+    // Invulnerable weave slip! (Punches whiff, but Clinch beats Normal Weave at normal range!)
     if defender.is_invulnerable() {
-        if defender.state == FighterState::Weave {
-            defender.weave_slipped = true;
-            defender.spirit = (defender.spirit + 15.0).min(100.0);
-            defender.stats.weaves += 1;
-            events.push(CombatEvent::Slip {
-                x: defender.x,
-                y: defender.y - 180.0,
-                defender: defender.config.short_name,
-                avoided: move_id,
-            });
-            // Ippo Trait: Peek-a-Boo Engine Rev on clean weave slip!
-            if defender.config.id == FighterId::Ippo {
-                defender.engine_rev_timer = 3.2;
-                events.push(CombatEvent::TraitProc {
+        if move_id == MoveId::Clinch && defender.state == FighterState::Weave {
+            defender.invuln_timer = 0.0;
+        } else {
+            if defender.state == FighterState::Weave {
+                defender.weave_slipped = true;
+                defender.spirit = (defender.spirit + 15.0).min(100.0);
+                defender.stats.weaves += 1;
+                events.push(CombatEvent::Slip {
                     x: defender.x,
-                    y: defender.y - 210.0,
-                    label: "ENGINE REV!!",
-                    fighter_id: FighterId::Ippo,
+                    y: defender.y - 180.0,
+                    defender: defender.config.short_name,
+                    avoided: move_id,
                 });
+                // Ippo Trait: Peek-a-Boo Engine Rev on clean weave slip!
+                if defender.config.id == FighterId::Ippo {
+                    defender.engine_rev_timer = 3.2;
+                    events.push(CombatEvent::TraitProc {
+                        x: defender.x,
+                        y: defender.y - 210.0,
+                        label: "ENGINE REV!!",
+                        fighter_id: FighterId::Ippo,
+                    });
+                }
             }
+            return true;
         }
-        return true;
     }
 
     // Check Smash / ChampCross light-armor BEFORE counter flag!

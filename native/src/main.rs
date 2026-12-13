@@ -1619,12 +1619,15 @@ impl GameApp {
                 }
                 CombatEvent::PivotCrush { x, y } => {
                     self.audio.play_guard_crush();
-                    self.invert_timer = self.invert_timer.max(0.16);
-                    self.cam_punch_zoom = self.cam_punch_zoom.max(1.18);
-                    self.cam_punch_timer = self.cam_punch_timer.max(0.42);
-                    self.shake = self.shake.max(14.0);
-                    self.hitstop = self.hitstop.max(0.14);
-                    self.spawn_star(x, y, 72.0, CRIMSON);
+                    self.invert_timer = self.invert_timer.max(0.18);
+                    self.cam_punch_zoom = self.cam_punch_zoom.max(1.20);
+                    self.cam_punch_timer = self.cam_punch_timer.max(0.55);
+                    self.shake = self.shake.max(15.0);
+                    self.hitstop = self.hitstop.max(0.22);
+                    self.time_scale = 0.28;
+                    self.slow_mo_timer = self.slow_mo_timer.max(0.55);
+                    self.speed_lines_timer = self.speed_lines_timer.max(0.45);
+                    self.spawn_star(x, y, 76.0, CRIMSON);
                     self.spawn_popup(x, y - 58.0, "捕まえた!!", "WEAVE CATCH!! (3S STUN)", CRIMSON, 1.55);
                 }
             }
