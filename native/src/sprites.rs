@@ -19,6 +19,24 @@ pub enum Pose {
     WalkA,
     WalkB,
     Clinch,
+    // Optional 4x2 attack keyframe sheet 1 (_atk1.jpg)
+    JabWindup,
+    JabRecoil,
+    BodyJabExt,
+    LiverWindup,
+    LiverFollow,
+    GazelleCoil,
+    GazelleLaunch,
+    GazelleFollow,
+    // Optional 4x2 attack/utility sheet 2 (_atk2.jpg)
+    DempseyBobL,
+    DempseyHookL,
+    DempseyBobR,
+    DempseyHookR,
+    SuperWeave,
+    ClinchWindup,
+    DizzyStun,
+    Victory,
 }
 
 const POSE_ORDER: [Pose; 6] = [
@@ -37,6 +55,28 @@ const EXT_POSE_ORDER: [Pose; 6] = [
     Pose::WalkA,
     Pose::WalkB,
     Pose::Clinch,
+];
+
+const ATK1_POSE_ORDER: [Pose; 8] = [
+    Pose::JabWindup,
+    Pose::JabRecoil,
+    Pose::BodyJabExt,
+    Pose::LiverWindup,
+    Pose::LiverFollow,
+    Pose::GazelleCoil,
+    Pose::GazelleLaunch,
+    Pose::GazelleFollow,
+];
+
+const ATK2_POSE_ORDER: [Pose; 8] = [
+    Pose::DempseyBobL,
+    Pose::DempseyHookL,
+    Pose::DempseyBobR,
+    Pose::DempseyHookR,
+    Pose::SuperWeave,
+    Pose::ClinchWindup,
+    Pose::DizzyStun,
+    Pose::Victory,
 ];
 
 pub struct SpriteFrame {
@@ -259,6 +299,41 @@ fn load_sheet_into_map(path: &Path, order: &[Pose; 6], poses: &mut HashMap<Pose,
     }
 }
 
+fn load_4x2_sheet_into_map(path: &Path, order: &[Pose; 8], poses: &mut HashMap<Pose, SpriteFrame>) {
+    if let Ok(dyn_img) = image::open(path) {
+        let rgba = dyn_img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+
+        let row_split = find_empty_row(&rgba, (h as f32 * 0.42) as u32, (h as f32 * 0.58) as u32);
+        let top_x1 = find_empty_col(&rgba, 0, row_split, (w as f32 * 0.18) as u32, (w as f32 * 0.32) as u32);
+        let top_x2 = find_empty_col(&rgba, 0, row_split, (w as f32 * 0.43) as u32, (w as f32 * 0.57) as u32);
+        let top_x3 = find_empty_col(&rgba, 0, row_split, (w as f32 * 0.68) as u32, (w as f32 * 0.82) as u32);
+
+        let bot_x1 = find_empty_col(&rgba, row_split, h, (w as f32 * 0.18) as u32, (w as f32 * 0.32) as u32);
+        let bot_x2 = find_empty_col(&rgba, row_split, h, (w as f32 * 0.43) as u32, (w as f32 * 0.57) as u32);
+        let bot_x3 = find_empty_col(&rgba, row_split, h, (w as f32 * 0.68) as u32, (w as f32 * 0.82) as u32);
+
+        let rects = [
+            (0, 0, top_x1, row_split),
+            (top_x1, 0, top_x2 - top_x1, row_split),
+            (top_x2, 0, top_x3 - top_x2, row_split),
+            (top_x3, 0, w - top_x3, row_split),
+            (0, row_split, bot_x1, h - row_split),
+            (bot_x1, row_split, bot_x2 - bot_x1, h - row_split),
+            (bot_x2, row_split, bot_x3 - bot_x2, h - row_split),
+            (bot_x3, row_split, w - bot_x3, h - row_split),
+        ];
+
+        for (idx, (sx, sy, sw, sh)) in rects.iter().enumerate() {
+            if *sw > 4 && *sh > 4 {
+                if let Some(frame) = process_cell(&rgba, *sx, *sy, *sw, *sh) {
+                    poses.insert(order[idx], frame);
+                }
+            }
+        }
+    }
+}
+
 impl SpriteBank {
     pub fn load_all() -> Self {
         let assets = resolve_assets_dir();
@@ -277,6 +352,20 @@ impl SpriteBank {
                 load_sheet_into_map(&ext_jpg, &EXT_POSE_ORDER, &mut poses);
             } else if ext_png.exists() {
                 load_sheet_into_map(&ext_png, &EXT_POSE_ORDER, &mut poses);
+            }
+            let atk1_jpg = assets.join("sprites").join(format!("{key}_atk1.jpg"));
+            let atk1_png = assets.join("sprites").join(format!("{key}_atk1.png"));
+            if atk1_jpg.exists() {
+                load_4x2_sheet_into_map(&atk1_jpg, &ATK1_POSE_ORDER, &mut poses);
+            } else if atk1_png.exists() {
+                load_4x2_sheet_into_map(&atk1_png, &ATK1_POSE_ORDER, &mut poses);
+            }
+            let atk2_jpg = assets.join("sprites").join(format!("{key}_atk2.jpg"));
+            let atk2_png = assets.join("sprites").join(format!("{key}_atk2.png"));
+            if atk2_jpg.exists() {
+                load_4x2_sheet_into_map(&atk2_jpg, &ATK2_POSE_ORDER, &mut poses);
+            } else if atk2_png.exists() {
+                load_4x2_sheet_into_map(&atk2_png, &ATK2_POSE_ORDER, &mut poses);
             }
 
             let portrait = load_portrait(&portrait_path);
@@ -334,9 +423,16 @@ impl SpriteBank {
             return Some(sp);
         }
         let fallback = match pose {
-            Pose::BodyGuard | Pose::WalkB | Pose::Clinch => Pose::Guard,
-            Pose::BodyBlow | Pose::Signature => Pose::Heavy,
-            Pose::WalkA => Pose::Idle,
+            Pose::BodyGuard | Pose::WalkB | Pose::Clinch | Pose::SuperWeave | Pose::ClinchWindup
+            | Pose::DempseyBobL | Pose::DempseyBobR => Pose::Guard,
+            Pose::BodyBlow | Pose::Signature | Pose::LiverFollow | Pose::GazelleLaunch
+            | Pose::GazelleFollow | Pose::DempseyHookR => Pose::Heavy,
+            Pose::BodyJabExt => {
+                return f.poses.get(&Pose::BodyBlow).or_else(|| f.poses.get(&Pose::Jab)).or_else(|| f.poses.get(&Pose::Idle));
+            }
+            Pose::JabRecoil | Pose::DempseyHookL => Pose::Jab,
+            Pose::DizzyStun => Pose::Hitstun,
+            Pose::WalkA | Pose::JabWindup | Pose::LiverWindup | Pose::GazelleCoil | Pose::Victory => Pose::Idle,
             _ => Pose::Idle,
         };
         f.poses.get(&fallback).or_else(|| f.poses.get(&Pose::Idle))

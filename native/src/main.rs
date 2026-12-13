@@ -3510,14 +3510,23 @@ impl GameApp {
         }
     }
 
-    fn choose_pose(f: &Fighter) -> Pose {
+    fn choose_pose(&self, f: &Fighter) -> Pose {
         match f.state {
             FighterState::Down => Pose::Down,
-            FighterState::Hitstun => Pose::Hitstun,
+            FighterState::Victory => Pose::Victory,
+            FighterState::Hitstun => {
+                if f.dizzy_stunned || f.guard_crushed {
+                    Pose::DizzyStun
+                } else {
+                    Pose::Hitstun
+                }
+            }
             FighterState::Guard | FighterState::Blockstun => {
                 if f.guard_low { Pose::BodyGuard } else { Pose::Guard }
             }
-            FighterState::Weave => Pose::Guard,
+            FighterState::Weave => {
+                if f.weave_is_pivot { Pose::SuperWeave } else { Pose::Guard }
+            }
             FighterState::Walk => {
                 let s = f.walk_cycle.sin();
                 if f.walk_dir < 0 {
@@ -3529,32 +3538,94 @@ impl GameApp {
                 }
             }
             FighterState::Attack => {
-                if f.move_phase == MovePhase::Startup {
-                    Pose::Idle
-                } else if let Some(mid) = f.current_move {
+                if let Some(mid) = f.current_move {
                     let mv = get_move(mid);
-                    if mid.is_barrage() {
-                        if (f.anim_time * 28.0).sin() >= 0.0 { Pose::Heavy } else { Pose::Jab }
-                    } else if mv.height == MoveHeight::Clinch {
-                        Pose::Clinch
-                    } else if mv.height == MoveHeight::Body {
-                        Pose::BodyBlow
-                    } else if matches!(
-                        mid,
-                        MoveId::FlickerJab
-                            | MoveId::Gazelle
-                            | MoveId::JoltCounter
-                            | MoveId::Smash
-                            | MoveId::WhiteFang
-                            | MoveId::HienFang
-                            | MoveId::ChampCross
-                            | MoveId::BeetleUpper
-                    ) {
-                        Pose::Signature
-                    } else if mid == MoveId::Jab {
-                        Pose::Jab
-                    } else {
-                        Pose::Heavy
+                    match f.move_phase {
+                        MovePhase::Startup => {
+                            if mid.is_barrage() {
+                                Pose::DempseyBobL
+                            } else if mid == MoveId::Clinch {
+                                Pose::ClinchWindup
+                            } else if mid == MoveId::Gazelle {
+                                Pose::GazelleCoil
+                            } else if mid == MoveId::Liver {
+                                Pose::LiverWindup
+                            } else if matches!(mid, MoveId::Jab | MoveId::BodyJab) {
+                                Pose::JabWindup
+                            } else {
+                                Pose::Idle
+                            }
+                        }
+                        MovePhase::Active => {
+                            if mid.is_barrage() {
+                                if self.sprites.has_pose(f.config.id, Pose::DempseyBobL) {
+                                    match ((f.anim_time * 16.0) as usize) % 4 {
+                                        0 => Pose::DempseyBobL,
+                                        1 => Pose::DempseyHookL,
+                                        2 => Pose::DempseyHookR,
+                                        _ => Pose::Heavy,
+                                    }
+                                } else if (f.anim_time * 28.0).sin() >= 0.0 {
+                                    Pose::Heavy
+                                } else {
+                                    Pose::Jab
+                                }
+                            } else if mv.height == MoveHeight::Clinch {
+                                Pose::Clinch
+                            } else if mid == MoveId::BodyJab {
+                                Pose::BodyJabExt
+                            } else if mv.height == MoveHeight::Body {
+                                Pose::BodyBlow
+                            } else if mid == MoveId::Gazelle {
+                                let p = (1.0 - f.move_timer / mv.active().max(0.01)).clamp(0.0, 1.0);
+                                if p < 0.55 { Pose::GazelleLaunch } else { Pose::Signature }
+                            } else if matches!(
+                                mid,
+                                MoveId::FlickerJab
+                                    | MoveId::JoltCounter
+                                    | MoveId::Smash
+                                    | MoveId::WhiteFang
+                                    | MoveId::HienFang
+                                    | MoveId::ChampCross
+                                    | MoveId::BeetleUpper
+                            ) {
+                                Pose::Signature
+                            } else if mid == MoveId::Jab {
+                                Pose::Jab
+                            } else {
+                                Pose::Heavy
+                            }
+                        }
+                        MovePhase::Recovery => {
+                            let p = (1.0 - f.move_timer / mv.recovery().max(0.01)).clamp(0.0, 1.0);
+                            if mid.is_barrage() {
+                                Pose::DempseyBobL
+                            } else if mid == MoveId::Clinch {
+                                if p < 0.65 { Pose::Clinch } else { Pose::ClinchWindup }
+                            } else if mid == MoveId::Gazelle {
+                                if p < 0.72 { Pose::GazelleFollow } else { Pose::Idle }
+                            } else if mid == MoveId::Liver {
+                                if p < 0.68 { Pose::LiverFollow } else { Pose::LiverWindup }
+                            } else if matches!(mid, MoveId::Jab | MoveId::BodyJab) {
+                                if p < 0.68 { Pose::JabRecoil } else { Pose::JabWindup }
+                            } else if mv.height == MoveHeight::Body {
+                                Pose::BodyBlow
+                            } else if matches!(
+                                mid,
+                                MoveId::FlickerJab
+                                    | MoveId::JoltCounter
+                                    | MoveId::Smash
+                                    | MoveId::WhiteFang
+                                    | MoveId::HienFang
+                                    | MoveId::ChampCross
+                                    | MoveId::BeetleUpper
+                            ) {
+                                Pose::Signature
+                            } else {
+                                Pose::Heavy
+                            }
+                        }
+                        MovePhase::None => Pose::Idle,
                     }
                 } else {
                     Pose::Heavy
@@ -3565,7 +3636,7 @@ impl GameApp {
     }
 
     fn draw_fighter_sprite(&self, f: &Fighter, x: f32, y: f32, ghost_alpha: Option<f32>) {
-        let pose = Self::choose_pose(f);
+        let pose = self.choose_pose(f);
         let Some(sprite) = self.sprites.get_pose(f.config.id, pose) else { return };
         let Some(base_idle) = self.sprites.get_pose(f.config.id, Pose::Idle) else { return };
 
@@ -3605,10 +3676,11 @@ impl GameApp {
                     let total = (24.0 * FRAME).max(0.01);
                     let u = (1.0 - f.state_timer / total).clamp(0.0, 1.0);
                     let dip = (u * std::f32::consts::PI).sin();
-                    draw_h *= 1.0 - 0.28 * dip;
-                    draw_w *= 1.0 + 0.18 * dip;
+                    let has_sw = self.sprites.has_pose(f.config.id, Pose::SuperWeave);
+                    draw_h *= 1.0 - if has_sw { 0.08 } else { 0.28 } * dip;
+                    draw_w *= 1.0 + if has_sw { 0.06 } else { 0.18 } * dip;
                     offset_x = (f.weave_dir * f.facing) * 24.0 * dip;
-                    offset_y = 22.0 * dip;
+                    offset_y = if has_sw { 6.0 } else { 22.0 } * dip;
                 } else {
                     let total = (f.config.weave_dur_f * FRAME).max(0.01);
                     let u = (1.0 - f.state_timer / total).clamp(0.0, 1.0);
